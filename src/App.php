@@ -53,7 +53,7 @@ final class App
             }
             $path = substr($path, $pos);
             parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
-            $this->rateLimit('ip:' . $ip, 600, 60000);
+            $this->rateLimit('ip:' . $ip, 3000, 60000);   // clients upload pictures 4 at a time
             if (random_int(1, 200) === 1) {
                 $this->cleanup();
             }

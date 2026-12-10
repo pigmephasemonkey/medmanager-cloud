@@ -99,21 +99,112 @@ String `"%013d-%05d-%s"`: wall-clock ms, counter, device id, e.g.
 
 ## 4. Merge rules
 
-- `set`: per field, keep the value with the greater HLC (stored per field in `sync_clock`).
-- `del` vs `set`: if every field HLC of the row ≤ `hd`, delete. If any edit HLC > `hd`, mark the
-  row as a conflict (`sync_conflict`), keep it visible; the first `resolve` wins.
-- `list`: whole list, greater `hl` wins.
-- `qty`: quantity = latest `count` (by HLC) + sum of `adjust` with HLC greater than that count.
-  Ops are idempotent by `id`.
-- Synced tables and keys: `drug_family [name]`, `condition_category [name]`, `medication [id]`,
-  `condition [id]`, `refill_request [medication_id]`, `medication_interaction [medication_a,medication_b,source]`,
-  `dismissed_gap [kind,gap_key]`, `meta_registry [key]`, `record_meta [entity_type,entity_id,key]`,
-  `record_tag [entity_type,entity_id,tag]`, `medication_image [medication_id]` (thumbnail inline, full via picture).
-  Lists: `medication_use` (parent medication), `condition_relation` (parent condition),
-  `condition_alias` (parent condition), `condition_image` (parent condition; thumbnail inline, full via picture).
-  Integer foreign keys travel as names: `medication.family_id` → `"family": name`,
-  `condition.category_id` → `"category": name`.
-- Not synced: `meta`, `medication_mention` (rebuilt), settings, the `sync_*` tables.
+### 4.1 Synced tables
+
+| Table | Key `k` | Notes |
+| --- | --- | --- |
+| `drug_family` | `[name]` | `id` is local and never sent |
+| `condition_category` | `[name]` | `id` is local and never sent |
+| `medication` | `[id]` | `family_id` travels as `"family": <family name>`; `quantity` only through `qty`; `updated_at` not sent |
+| `condition` | `[id]` | `category_id` travels as `"category": <category name>`; `updated_at` not sent |
+| `refill_request` | `[medication_id]` | |
+| `medication_interaction` | `[medication_a, medication_b, source]` | |
+| `dismissed_gap` | `[kind, gap_key]` | |
+| `meta_registry` | `[key]` | |
+| `record_meta` | `[entity_type, entity_id, key]` | |
+| `record_tag` | `[entity_type, entity_id, tag]` | |
+| `medication_image` | `[medication_id]` | `data`/`thumb` replaced by `"pic"`/`"thumb"` ids (§4.6) |
+
+Child lists (whole list per parent, `k` = `[parent key]`):
+
+| List table | Parent column | Row object |
+| --- | --- | --- |
+| `medication_use` | `medication_id` | every column except `medication_id` |
+| `condition_relation` | `condition_id` | every column except `condition_id` |
+| `condition_alias` | `condition_id` | every column except `condition_id` |
+| `condition_image` | `condition_id` | every column except `condition_id`, `id`, `data`, `thumb`; plus `"pic"`, `"thumb"` ids (§4.6) |
+
+Not synced: `meta`, `medication_mention` (rebuilt), settings, the `sync_*` tables. A table or column a
+receiver doesn't know (newer schema) is ignored.
+
+### 4.2 Field clocks and `set`
+
+- Every synced field of a row has an HLC in `sync_clock(tbl, pk, field)`.
+- Receiving `set`: for each field in `f`, apply it only if its `h` is greater than the local field
+  HLC (no local HLC = apply). Then store the new HLC and `sent = <new value>` (§5) so it isn't echoed.
+- `set` for a row that doesn't exist locally:
+  - If `sync_tombstone` has the row and every received `h` ≤ the tombstone HLC: ignore.
+  - If `sync_tombstone` has the row and some `h` is greater: restore the row from `sync_tombstone.row`,
+    apply the fields, delete the tombstone, and add a `sync_conflict` (edit after delete, §4.4).
+  - Otherwise INSERT it with the fields given; a column not given gets its schema default. A sender
+    always sends every column of a row the first time it sends that row (outbox `ins`, snapshots), so
+    NOT NULL columns are present. If one is still missing, skip that row and set the local resync flag.
+- `family` / `category`: look up by name (case-insensitive, as the schema's `NOCASE`); create the
+  `drug_family` / `condition_category` row if missing.
+- A rename of a family or category is sent as `del` of the old name + `set` of the new one, and the
+  sender also sends `"family"` (or `"category"`) for every medication (condition) that uses it.
+
+### 4.3 `del`
+
+- If the row exists and every local field HLC ≤ `hd`: delete it (child lists go with it by
+  `ON DELETE CASCADE`), write `sync_tombstone(tbl, pk, hd, row JSON, now)`.
+- If some local field HLC > `hd`: don't delete; add `sync_conflict(tbl, pk, hd, <greatest local HLC>)`.
+- If the row doesn't exist: write the tombstone anyway (a later older `set` is then ignored).
+- Tombstones are the 60-day hidden trash: the app can restore one (that is a local `set` of every
+  column with fresh HLCs). Tombstones older than 60 days are deleted.
+
+### 4.4 Edit-vs-delete conflicts and `resolve`
+
+- The app shows each `sync_conflict` row: "<name> was deleted on another device but edited here (or
+  the other way round). Keep it?"
+- **Keep**: send a `set` of every column with fresh HLCs, then `resolve keep=true`.
+  **Delete**: delete locally (normal `del` with a fresh HLC), then `resolve keep=false`.
+- Receiving `resolve`: delete the matching local `sync_conflict` row; the data itself arrives as the
+  `set`/`del`, and the HLCs settle it (if two people answered at once, the later answer wins).
+
+### 4.5 Quantity
+
+- `medication.quantity` is computed, never edited directly in a synced database:
+  `quantity = amount of the latest count (greatest hlc) + sum(amount of adjust ops with hlc > that count's hlc)`;
+  with no count op the base is 0.
+- Every device inserts ops into `sync_quantity_op` (local: `sent = 0`; received: `sent = 1`, ignored if
+  the `id` exists). AFTER INSERT and AFTER DELETE triggers recompute the medication's quantity with that
+  formula, **always, also while `sync_applying` is set** (that's what makes out-of-order arrival safe).
+- A `count` op is written: when the user types a quantity; when a medication is created (its starting
+  quantity); and when sync is first turned on in a database (one per medication).
+- Squash before sending, per medication, over the unsent ops (`sent = 0`):
+  1. If there is an unsent `count`, drop every unsent op older than the latest unsent count.
+  2. Replace the unsent `adjust` ops after it by one `adjust` with their sum, a new `id`, and the greatest
+     of their HLCs. Drop it if the sum is 0.
+  3. Do this **in the local table too** (delete the old ops, insert the merged one) so every device holds
+     the same op set; the triggers recompute the same quantity. Then send the remaining ops and mark them sent.
+- Pruning: an op older than 60 days (by its HLC wall time) whose hlc is less than its medication's
+  latest count hlc may be deleted. The latest count is never pruned.
+
+### 4.6 Pictures
+
+- Schema 14 adds `pic_id TEXT` and `thumb_id TEXT` to `medication_image` and `condition_image`.
+  `pic_id = hex(HMAC-SHA256(K_pic, data))[0:32]`, `thumb_id` likewise over `thumb`. A client fills a
+  NULL id before sending the row.
+- In a `set` or list row, `"pic"` = `pic_id`, `"thumb"` = `thumb_id` (or null).
+- Receiving a row whose picture isn't here yet: store `data = X''` (empty) and `thumb = NULL` and the ids.
+  When a `thumb` packet with that id is complete, `UPDATE ... SET thumb = ? WHERE thumb_id = ?`; the
+  same for `picture` → `data`. Parts are kept in `sync_picture_part` until all parts have arrived.
+  An empty `data` means "not downloaded"; the UI shows the thumbnail or the form picture.
+
+### 4.7 Lists
+
+`list` replaces the whole list of one parent if `hl` > the local list HLC (`sync_clock` with
+`field = "*list"`, `tbl` = the list table, `pk` = parent key): `DELETE FROM <list> WHERE <parent> = ?`,
+then INSERT each row with the parent column set. If the parent row doesn't exist, ignore it.
+`condition_image` rows keep their local `data`/`thumb` when the ids match an existing row of that condition.
+
+### 4.8 Apply order
+
+Inside one transaction per packet (or snapshot part), with `sync_applying` set:
+`drug_family`, `condition_category`, `meta_registry`, `medication`, `condition`, then the other
+tables, then lists, then `qty`, then `del` in reverse order, then `resolve`. Afterwards rebuild
+`medication_mention` as the app normally does.
 
 ## 5. Local database (schema 14)
 
@@ -121,7 +212,7 @@ String `"%013d-%05d-%s"`: wall-clock ms, counter, device id, e.g.
 CREATE TABLE sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL,
   op TEXT NOT NULL CHECK (op IN ('ins','upd','del','list')), fields TEXT, at INTEGER NOT NULL);
 CREATE TABLE sync_clock (tbl TEXT NOT NULL, pk TEXT NOT NULL, field TEXT NOT NULL, hlc TEXT NOT NULL,
-  hash TEXT, PRIMARY KEY (tbl, pk, field));
+  sent, PRIMARY KEY (tbl, pk, field));
 CREATE TABLE sync_tombstone (tbl TEXT NOT NULL, pk TEXT NOT NULL, hlc TEXT NOT NULL, row TEXT,
   deleted_at INTEGER NOT NULL, PRIMARY KEY (tbl, pk));
 CREATE TABLE sync_quantity_op (id TEXT PRIMARY KEY, medication_id TEXT NOT NULL,
@@ -131,21 +222,32 @@ CREATE TABLE sync_conflict (tbl TEXT NOT NULL, pk TEXT NOT NULL, deleted_hlc TEX
   edited_hlc TEXT NOT NULL, PRIMARY KEY (tbl, pk));
 CREATE TABLE sync_peer (device_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE sync_applying (one INTEGER PRIMARY KEY CHECK (one = 1));
+CREATE TABLE sync_picture_part (id TEXT NOT NULL, kind TEXT NOT NULL, part INTEGER NOT NULL,
+  parts INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, kind, part));
+-- plus: ALTER TABLE medication_image / condition_image ADD COLUMN pic_id TEXT, thumb_id TEXT
 ```
 
-- `pk` is the JSON array of the key values, e.g. `["gabapentin300"]`.
-- Triggers on every synced table write `sync_outbox` rows (`fields` = JSON array of changed column
-  names for `upd`), but only when `meta.sync_local_device_id` is set and `sync_applying` is empty.
-  The receiver inserts the single row into `sync_applying` inside its apply transaction and deletes
-  it before commit. Triggers are created by the app's migration; other clients never create them.
-- Quantity: clients never UPDATE `medication.quantity` directly in a synced database. They insert
-  into `sync_quantity_op`; an AFTER INSERT trigger applies it to `medication.quantity` and
-  `updated_at`. The general trigger ignores the `quantity` column.
+- `pk` is the JSON array of the key values as SQLite's `json_array()` writes them, e.g. `["gabapentin300"]`.
+- `sync_clock.sent` has no declared type on purpose (SQLite stores the value as is): it holds the
+  value last sent or received for that field, and "changed" means `current IS NOT sent`, compared by
+  SQLite itself. No hashing, so every client agrees.
+- Triggers (created only by the app's migration; other clients never create them) fire only when
+  `meta.sync_local_device_id` is set and `sync_applying` is empty:
+  - AFTER INSERT → outbox `ins`; AFTER UPDATE → outbox `upd` with `fields` = JSON array of the changed
+    synced columns (`OLD.c IS NOT NEW.c`; `quantity` and `updated_at` excluded, no row if none changed);
+    AFTER DELETE → outbox `del` **and** `sync_tombstone` (row = JSON of the synced columns, blobs left
+    out). List tables → outbox `list` for the parent.
+  - `at` = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`.
+- Sending (squash): group outbox rows by (tbl, pk) in `seq` order. For each field named, give it the HLC
+  `tick(max at of the rows naming it)` where `tick(t)`: `wall = max(t, last.wall)`, counter as §3.3.
+  Send only fields whose current value `IS NOT` `sync_clock.sent`; then store the HLC and `sent`.
+  `ins` sends every column. A `del` after `ins` in the same batch sends nothing. List ops: send the
+  parent's current list if the parent still exists. Then delete the outbox rows sent.
+- The receiver inserts the single row into `sync_applying` inside its apply transaction and deletes
+  it before commit.
 - Sync-enabled test: `meta.schema_version >= 14` AND `meta.sync_local_device_id` equals the
   device id kept in the client's own settings (outside the database).
-- Squashing before sending: collapse outbox rows per (tbl, pk); send only fields whose current
-  value hash differs from `sync_clock.hash`; sum `adjust` ops per medication since the last send,
-  dropping a net 0.
+
 
 ## 6. Pairing, approval, rekey
 
@@ -159,7 +261,7 @@ CREATE TABLE sync_applying (one INTEGER PRIMARY KEY CHECK (one = 1));
    zero-padded to 6 digits.
 4. Approver polls `GET /v1/pairing/{id}`; after the user confirms the codes match, it computes
    `Z = ECDH(approver dh, new dh)`, `K_wrap = HKDF(Z || PK, salt = pairing id bytes (hex-decoded),
-   info = "mmcc v1 pair")` and seals `{"gk": b64url, "epoch": n}` with AES-256-GCM (AAD = pairing id
+   info = "mmcc v1 pair")` and seals the JSON `{"gk": b64url, "epoch": n}` (not gzipped) with AES-256-GCM (AAD = pairing id
    ASCII). It sends `POST /v1/pairing/{id}/approve` with `{"wrapped":{"n","c"}, "approval": sig}`, where
    `approval` signs `"mmcc v1 approve\n" + group + "\n" + new device id + "\n" + (view_only ? "1" : "0")`.
 5. The new device authenticates (§7.1) and reads `GET /v1/pairing/{id}` → `wrapped`, computes the
@@ -169,6 +271,7 @@ CREATE TABLE sync_applying (one INTEGER PRIMARY KEY CHECK (one = 1));
 Rekey (after a revoke): a non-view-only device makes a new `GK`, calls `POST /v1/groups/epoch`, and
 sends one `rekey` packet per remaining device (`to` = that device). Its `c` is sealed with
 `HKDF(ECDH(sender dh, recipient dh), salt = packet id bytes, info = "mmcc v1 rekey")` instead of `K_pkt`.
+The rekey plaintext is the JSON `{"gk": b64url, "epoch": n}`, not gzipped. Header `epoch` = the new epoch.
 
 ## 7. HTTP API (JSON over HTTPS)
 

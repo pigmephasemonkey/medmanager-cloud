@@ -85,6 +85,10 @@ row plus all lists, split so each part's JSON is at most 1 MB before gzip. Each 
 self-contained merge; the receiver applies and commits one part at a time, and treats it as a merge,
 not a wipe.
 
+A sender splits a large `changes` batch the same way (about 1 MB of JSON per packet, records kept in
+order); receivers apply the packets in the order fetched. Pictures waiting to be sent are kept in a
+local queue (one row per device and picture), so a send that stops part way goes on where it stopped.
+
 `thumb` and `picture` packets: body is the raw image bytes of one part, at most 512 KiB (no gzip, no
 JSON). The id is `hex(HMAC-SHA256(K_pic, whole image bytes))[0:32]`. Thumbnails go first (kind `thumb`),
 full pictures after (kind `picture`). A client that doesn't want them (the e-reader, a low-memory

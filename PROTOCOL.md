@@ -208,9 +208,12 @@ tables, then lists, then `qty`, then `del` in reverse order, then `resolve`. Aft
 
 ## 5. Local database (schema 14)
 
+The exact DDL and trigger generator are in the app: `port/MedManager.Core/Sync/SyncSchema.cs` (`Ddl`,
+`TriggersSql`). Tables:
+
 ```sql
 CREATE TABLE sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL,
-  op TEXT NOT NULL CHECK (op IN ('ins','upd','del','list')), fields TEXT, at INTEGER NOT NULL);
+  op TEXT NOT NULL CHECK (op IN ('ins','upd','del','list','keep','drop')));
 CREATE TABLE sync_clock (tbl TEXT NOT NULL, pk TEXT NOT NULL, field TEXT NOT NULL, hlc TEXT NOT NULL,
   sent, PRIMARY KEY (tbl, pk, field));
 CREATE TABLE sync_tombstone (tbl TEXT NOT NULL, pk TEXT NOT NULL, hlc TEXT NOT NULL, row TEXT,
@@ -220,34 +223,45 @@ CREATE TABLE sync_quantity_op (id TEXT PRIMARY KEY, medication_id TEXT NOT NULL,
   device_id TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE sync_conflict (tbl TEXT NOT NULL, pk TEXT NOT NULL, deleted_hlc TEXT NOT NULL,
   edited_hlc TEXT NOT NULL, PRIMARY KEY (tbl, pk));
-CREATE TABLE sync_peer (device_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE sync_peer (device_id TEXT PRIMARY KEY, snapshot_sent INTEGER);
 CREATE TABLE sync_applying (one INTEGER PRIMARY KEY CHECK (one = 1));
+CREATE TABLE sync_hlc (one INTEGER PRIMARY KEY CHECK (one = 1), wall INTEGER NOT NULL, counter INTEGER NOT NULL);
+CREATE TABLE sync_quantity_mode (one INTEGER PRIMARY KEY CHECK (one = 1), kind TEXT NOT NULL CHECK (kind IN ('adjust','count')));
 CREATE TABLE sync_picture_part (id TEXT NOT NULL, kind TEXT NOT NULL, part INTEGER NOT NULL,
   parts INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, kind, part));
+CREATE TABLE sync_picture_sent (id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (id, kind));
 -- plus: ALTER TABLE medication_image / condition_image ADD COLUMN pic_id TEXT, thumb_id TEXT
 ```
 
 - `pk` is the JSON array of the key values as SQLite's `json_array()` writes them, e.g. `["gabapentin300"]`.
-- `sync_clock.sent` has no declared type on purpose (SQLite stores the value as is): it holds the
-  value last sent or received for that field, and "changed" means `current IS NOT sent`, compared by
-  SQLite itself. No hashing, so every client agrees.
+- `sync_clock.sent` has no declared type on purpose: it holds the value last sent or received for that
+  field, and "changed" means `current IS NOT sent` (SQLite's comparison). No hashing.
+- `sync_hlc` is the device's clock (§3.3). Triggers tick it and stamp `sync_clock.hlc` at edit time;
+  the receiver moves it past every HLC it applies.
 - Triggers (created only by the app's migration; other clients never create them) fire only when
-  `meta.sync_local_device_id` is set and `sync_applying` is empty:
-  - AFTER INSERT → outbox `ins`; AFTER UPDATE → outbox `upd` with `fields` = JSON array of the changed
-    synced columns (`OLD.c IS NOT NEW.c`; `quantity` and `updated_at` excluded, no row if none changed);
-    AFTER DELETE → outbox `del` **and** `sync_tombstone` (row = JSON of the synced columns, blobs left
-    out). List tables → outbox `list` for the parent.
-  - `at` = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`.
-- Sending (squash): group outbox rows by (tbl, pk) in `seq` order. For each field named, give it the HLC
-  `tick(max at of the rows naming it)` where `tick(t)`: `wall = max(t, last.wall)`, counter as §3.3.
-  Send only fields whose current value `IS NOT` `sync_clock.sent`; then store the HLC and `sent`.
-  `ins` sends every column. A `del` after `ins` in the same batch sends nothing. List ops: send the
-  parent's current list if the parent still exists. Then delete the outbox rows sent.
-- The receiver inserts the single row into `sync_applying` inside its apply transaction and deletes
-  it before commit.
+  `meta.sync_local_device_id` is set and `sync_applying` is empty. Per synced row table:
+  INSERT → clocks for every field + outbox `ins` (medication: also a `count` op of its quantity);
+  UPDATE → clocks for the changed fields + outbox `upd` (`quantity`, `updated_at` ignored); a changed key
+  → tombstone + `del` of the old key and `ins` of the new; DELETE → tombstone (row JSON) + outbox `del`.
+  Lists: any change → the parent's `*list` clock + outbox `list`.
+- Quantity: an UPDATE of `medication.quantity` to a value other than the computed one inserts an op:
+  `count` (the new value) if `sync_quantity_mode` holds `count`, else `adjust` (new − computed). A client
+  writing a typed number inserts `(1,'count')` into `sync_quantity_mode` before its UPDATE and deletes it
+  after, in the same transaction. The op triggers then recompute (§4.5).
+- Sending (`SyncEngine.CollectChanges`): fill missing picture ids; squash quantity ops (§4.5); group the
+  outbox by (tbl, pk); for a row that exists send every field if the group has `ins`, else the fields whose
+  value `IS NOT` `sent`, each with its `sync_clock.hlc`; a row that's gone sends `del` with its tombstone's
+  HLC; a list sends the parent's whole list with its `*list` HLC; `keep`/`drop` send `resolve`. Then every
+  unsent quantity op. After the server took the packet: set `sent`, delete those outbox rows, mark the
+  ops sent.
+- The receiver inserts the single row into `sync_applying` inside its apply transaction (with
+  `PRAGMA defer_foreign_keys = ON`) and deletes it before commit.
 - Sync-enabled test: `meta.schema_version >= 14` AND `meta.sync_local_device_id` equals the
   device id kept in the client's own settings (outside the database).
-
+- Turning sync on (`SyncEngine.Enable`): the first device of a group stamps every field with a fresh HLC
+  and `sent` = its value; a joining device stamps `0000000000000-00000-<device>` (so the group's data
+  wins), leaves `sent` empty and queues every row, so rows only it has reach the group. Each medication
+  gets one `count` op of its quantity.
 
 ## 6. Pairing, approval, rekey
 

@@ -12,10 +12,10 @@
       ],
       "ops": [
         {
-          "id": "845cfa020f3a306cc1b23a11b3c40673",
+          "id": "00b1914563f22863e0e929656e027203",
           "kind": "count",
           "amount": 120,
-          "h": "1796907451509-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          "h": "1796907983138-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
       ]
     }
@@ -51,7 +51,7 @@
         "medication",
         "json",
         "ICD-10-CM codes of the conditions the medication is used for (derived from its links; JSON array).",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -60,7 +60,7 @@
         "medication",
         null,
         "The medication is used for at least one condition with an ICD-10-CM code (derived).",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -69,7 +69,7 @@
         "condition",
         "json",
         "AI-suggested ICD-10-CM code waiting to be confirmed in Data health: code (or none), name it was for, candidates, model.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -78,7 +78,7 @@
         "condition",
         "json",
         "MedlinePlus health topic the condition profile was written from: ICD-10-CM code, title, url, fetched_at, sections from it and AI-written.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -87,7 +87,7 @@
         "medication",
         "json",
         "AI spelling check of the medication\u0027s name as checked: verdict (ok, misspelled, unknown), correct name, model.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -96,7 +96,7 @@
         "condition",
         "json",
         "Condition picture search: state (not_visible, none_found, found), search terms, reason, model.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -105,7 +105,7 @@
         "medication",
         "json",
         "Extended use date past the labelled expiry, from a named source (e.g. an FDA or Health Canada notice for the lot): extended_to, source, reference.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ]
     ],
@@ -141,7 +141,7 @@
         null,
         null,
         0,
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "Analgesics",
         295.0
       ]
@@ -183,7 +183,7 @@
         null,
         null,
         0,
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         null,
         null,
         "Pain"
@@ -312,266 +312,266 @@
         "condition",
         "[\u0022headache\u0022]",
         "category",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Pain"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "created_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "data_version",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "details",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "{}"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "generated_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "icd10_code",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "icd10_source",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "name",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Headache"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "parent_id",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "parent_kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "source",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "verified",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         0
       ],
       [
         "condition_category",
         "[\u0022Pain\u0022]",
         "code",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "created_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "data_version",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "details",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "{}"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "dosage",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "500mg"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "dosage_form",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "expiration_date",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "family",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Analgesics"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "generated_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "ingredient_key",
-        "1796907451559-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1796907983182-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "ingredient_key_source",
-        "1796907451559-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1796907983182-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "low_stock_threshold",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "name",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Acetaminophen"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "package_size",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "package_unit",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "prescriber",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "product_code",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "product_code_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "refills_remaining",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "rx_number",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "source",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "unit",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "verified",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         0
       ],
       [
         "medication_use",
         "[\u0022apap500\u0022]",
         "*list",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ICD-10-CM codes of the conditions the medication is used for (derived from its links; JSON array)."
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -585,42 +585,42 @@
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "The medication is used for at least one condition with an ICD-10-CM code (derived)."
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -634,42 +634,42 @@
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "tag"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "AI-suggested ICD-10-CM code waiting to be confirmed in Data health: code (or none), name it was for, candidates, model."
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "condition"
       ],
       [
@@ -683,42 +683,42 @@
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "MedlinePlus health topic the condition profile was written from: ICD-10-CM code, title, url, fetched_at, sections from it and AI-written."
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "condition"
       ],
       [
@@ -732,42 +732,42 @@
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "AI spelling check of the medication\u0027s name as checked: verdict (ok, misspelled, unknown), correct name, model."
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -781,42 +781,42 @@
         "meta_registry",
         "[\u0022name_check\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Condition picture search: state (not_visible, none_found, found), search terms, reason, model."
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "condition"
       ],
       [
@@ -830,42 +830,42 @@
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Extended use date past the labelled expiry, from a named source (e.g. an FDA or Health Canada notice for the lot): extended_to, source, reference."
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -879,50 +879,50 @@
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ]
     ],
     "sync_tombstone": [],
     "sync_quantity_op": [
       [
-        "1e56d3857314f8c0eac12c4ad23dc39a",
-        "apap500",
-        "count",
-        300.0,
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        1
-      ],
-      [
-        "9e99c3b4361eb4dd9f305fb4e5e860b4",
+        "467d5eba93074efb033104fd9619b7a8",
         "apap500",
         "adjust",
         -5.0,
-        "1796907451503-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1796907983131-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         0
+      ],
+      [
+        "c886bd25a12cca99cc956c6899731aba",
+        "apap500",
+        "count",
+        300.0,
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        1
       ]
     ],
     "sync_conflict": []
@@ -953,7 +953,7 @@
         "medication",
         "json",
         "ICD-10-CM codes of the conditions the medication is used for (derived from its links; JSON array).",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -962,7 +962,7 @@
         "medication",
         null,
         "The medication is used for at least one condition with an ICD-10-CM code (derived).",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -971,7 +971,7 @@
         "condition",
         "json",
         "AI-suggested ICD-10-CM code waiting to be confirmed in Data health: code (or none), name it was for, candidates, model.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -980,7 +980,7 @@
         "condition",
         "json",
         "MedlinePlus health topic the condition profile was written from: ICD-10-CM code, title, url, fetched_at, sections from it and AI-written.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -989,7 +989,7 @@
         "medication",
         "json",
         "AI spelling check of the medication\u0027s name as checked: verdict (ok, misspelled, unknown), correct name, model.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -998,7 +998,7 @@
         "condition",
         "json",
         "Condition picture search: state (not_visible, none_found, found), search terms, reason, model.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ],
       [
@@ -1007,7 +1007,7 @@
         "medication",
         "json",
         "Extended use date past the labelled expiry, from a named source (e.g. an FDA or Health Canada notice for the lot): extended_to, source, reference.",
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "1.0.0"
       ]
     ],
@@ -1043,7 +1043,7 @@
         null,
         null,
         0,
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         "Analgesics",
         120.0
       ]
@@ -1085,7 +1085,7 @@
         null,
         null,
         0,
-        "2026-12-10T12:57:31Z",
+        "2026-12-10T13:06:23Z",
         null,
         null,
         "Pain"
@@ -1214,266 +1214,266 @@
         "condition",
         "[\u0022headache\u0022]",
         "category",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Pain"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "created_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "data_version",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "details",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "{}"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "generated_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "icd10_code",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "icd10_source",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "name",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Headache"
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "parent_id",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "parent_kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "source",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "condition",
         "[\u0022headache\u0022]",
         "verified",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         0
       ],
       [
         "condition_category",
         "[\u0022Pain\u0022]",
         "code",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "created_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "data_version",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "details",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "{}"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "dosage",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "500mg"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "dosage_form",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "expiration_date",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "family",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Analgesics"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "generated_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "ingredient_key",
-        "1796907451559-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1796907983182-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "ingredient_key_source",
-        "1796907451559-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1796907983182-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "low_stock_threshold",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "name",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Acetaminophen"
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "package_size",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "package_unit",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "prescriber",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "product_code",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "product_code_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "refills_remaining",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "rx_number",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "source",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "unit",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "medication",
         "[\u0022apap500\u0022]",
         "verified",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         0
       ],
       [
         "medication_use",
         "[\u0022apap500\u0022]",
         "*list",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ICD-10-CM codes of the conditions the medication is used for (derived from its links; JSON array)."
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -1487,42 +1487,42 @@
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022icd10_codes\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "The medication is used for at least one condition with an ICD-10-CM code (derived)."
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -1536,42 +1536,42 @@
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "tag"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022icd10_linked\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         null
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "AI-suggested ICD-10-CM code waiting to be confirmed in Data health: code (or none), name it was for, candidates, model."
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "condition"
       ],
       [
@@ -1585,42 +1585,42 @@
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022icd10_suggestion\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "MedlinePlus health topic the condition profile was written from: ICD-10-CM code, title, url, fetched_at, sections from it and AI-written."
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "condition"
       ],
       [
@@ -1634,42 +1634,42 @@
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022medlineplus_source\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "AI spelling check of the medication\u0027s name as checked: verdict (ok, misspelled, unknown), correct name, model."
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -1683,42 +1683,42 @@
         "meta_registry",
         "[\u0022name_check\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022name_check\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Condition picture search: state (not_visible, none_found, found), search terms, reason, model."
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "condition"
       ],
       [
@@ -1732,42 +1732,42 @@
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022pictures_state\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "description",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "Extended use date past the labelled expiry, from a named source (e.g. an FDA or Health Canada notice for the lot): extended_to, source, reference."
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "entity_types",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "medication"
       ],
       [
@@ -1781,59 +1781,59 @@
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "kind",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "value"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "registered_at",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "2026-12-10T12:57:31Z"
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "2026-12-10T13:06:23Z"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "registered_by",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "1.0.0"
       ],
       [
         "meta_registry",
         "[\u0022shelf_life_extension\u0022]",
         "value_type",
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "json"
       ]
     ],
     "sync_tombstone": [],
     "sync_quantity_op": [
       [
-        "1e56d3857314f8c0eac12c4ad23dc39a",
-        "apap500",
-        "count",
-        300.0,
-        "1796907451406-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        1
-      ],
-      [
-        "845cfa020f3a306cc1b23a11b3c40673",
+        "00b1914563f22863e0e929656e027203",
         "apap500",
         "count",
         120.0,
-        "1796907451509-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1796907983138-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         1
       ],
       [
-        "9e99c3b4361eb4dd9f305fb4e5e860b4",
+        "467d5eba93074efb033104fd9619b7a8",
         "apap500",
         "adjust",
         -5.0,
-        "1796907451503-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1796907983131-00000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         0
+      ],
+      [
+        "c886bd25a12cca99cc956c6899731aba",
+        "apap500",
+        "count",
+        300.0,
+        "1796907983043-00000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        1
       ]
     ],
     "sync_conflict": []

@@ -46,10 +46,10 @@ Header (parsed by the server, so it is plain JSON inside the string `h`):
  "id":"<packet id: 16 random bytes hex>","to":null,"created":1796900000000}
 ```
 
-- `kind`: `changes` | `snapshot` | `picture` | `rekey`.
+- `kind`: `changes` | `snapshot` | `thumb` | `picture` | `rekey`.
 - `to`: `null` = every approved device of the group except the sender; or an array of device ids.
 - `seq`: per-sender counter, starts at 1, +1 per packet, never reused.
-- `picture` packets also carry `"pic":{"id":"<hex>","part":1,"parts":3}`.
+- `thumb` and `picture` packets also carry `"pic":{"id":"<hex>","part":1,"parts":3}`.
 
 Encryption: AES-256-GCM, key `K_pkt` of the header's epoch (for `rekey`, see §6), random 12-byte
 nonce, **AAD = the exact UTF-8 bytes of `h`**, 16-byte tag appended to the ciphertext in `c`.
@@ -77,13 +77,18 @@ Change records:
 | `resolve` | Answer to an edit-vs-delete conflict | `t`, `k`, `keep` true/false, `h` |
 
 Values: SQLite values as JSON (TEXT → string, INTEGER/REAL → number, NULL → null). BLOB columns
-are never in `changes` except thumbnails, which are base64url strings.
+never travel in `changes`: image rows carry `"pic"` (full picture id) and `"thumb"` (thumbnail id)
+instead of `data`/`thumb`.
 
-`snapshot` packets have the same body with `"snapshot":true`: a full `set` for every row plus all
-lists; the receiver treats it as a merge, not a wipe.
+`snapshot` packets have the same body plus `"snapshot":true,"part":n,"parts":m`: a full `set` for every
+row plus all lists, split so each part's JSON is at most 1 MB before gzip. Each part is a
+self-contained merge; the receiver applies and commits one part at a time, and treats it as a merge,
+not a wipe.
 
-`picture` packets: body is the raw image bytes of one part (no gzip, no JSON). The picture id is
-`hex(HMAC-SHA256(K_pic, image bytes))[0:32]`; `set`/`list` changes reference it in a `pic` field.
+`thumb` and `picture` packets: body is the raw image bytes of one part, at most 1 MB (no gzip, no
+JSON). The id is `hex(HMAC-SHA256(K_pic, whole image bytes))[0:32]`. Thumbnails go first (kind `thumb`),
+full pictures after (kind `picture`). A client that doesn't want them (the e-reader, a low-memory
+device) skips them with `POST /v1/packets/skip`.
 
 ### 3.3 HLC (hybrid logical clock)
 
@@ -189,22 +194,23 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/groups/epoch` | token | `{"epoch"}` (must be current + 1) |
 | `POST /v1/pairing` | token | Start pairing (§6) |
 | `POST /v1/pairing/join` | signed | Join with a code |
-| `GET /v1/pairing/{id}` | token or signed GET-as-POST | Read state |
+| `GET /v1/pairing/{id}` | token | Read state (approver; new device after approval) |
+| `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
 | `GET /v1/devices` | token | `[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","created","last_seen"}]` |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = sealed with `K_name`, b64url of nonce‖ct) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
 | `POST /v1/packets` | token | Upload one envelope (max 5 MB) |
-| `GET /v1/packets?kinds=changes,snapshot,rekey&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
+| `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
 | `POST /v1/packets/ack` | token | `{"pids":[...]}` |
+| `POST /v1/packets/skip` | token | `{"kinds":["picture","thumb"]}`: ack every waiting packet of those kinds without downloading |
+| `POST /v1/devices/self/resynced` | token | Clear the resync flag after applying a snapshot |
 | `PUT /v1/backup` | token | `{"token_hash", "blob"}` (recovery backup) |
 | `POST /v1/backup/fetch` | none (rate limited) | `{"group","token"}` → `{"blob","kdf"}` |
 | `DELETE /v1/backup` | token | Remove backup |
 
 `pairing/join` without a matching code: 404. 5 failed joins per IP per 10 minutes → 429.
-`/v1/pairing/{id}` for the new device before approval: `POST /v1/pairing/{id}/status` (signed) →
-`{"status":"pending"|"approved"|"cancelled"|"expired"}`.
 
 ## 8. Server retention
 
@@ -219,3 +225,15 @@ tokens, pairings and packets.
 bytes, info = "mmcc v1 backup")`; `blob = b64url(nonce || AES-GCM(K_bk, {"gk","epoch"}, AAD = group))`.
 `token = b64url(HKDF(R, info = "mmcc v1 backup-token"))`, server stores `SHA-256(token)`. The server
 additionally encrypts `blob` at rest with its own key from its config file.
+
+## 10. Client roles and threat notes
+
+- Every client can join, send and receive. Creating a group, approving, revoking and rekeying are
+  optional per client: the KOReader plugin v1 only joins (it still receives `rekey` packets).
+- View-only devices: the server refuses their `changes`/`snapshot`/`thumb`/`picture`/`rekey` uploads,
+  and receivers ignore any change signed by a device whose approval says view-only.
+- Device keys and `GK` live in each client's own storage. On the KOReader plugin that is KOReader's
+  settings file, which is plaintext on the e-reader: anyone with the e-reader in hand can read the
+  group key. The e-reader's own lock/encryption is the only protection there. Revoke a lost e-reader
+  from another device (this rotates `GK`).
+- The server sees metadata: group size, packet sizes and times, IP addresses.

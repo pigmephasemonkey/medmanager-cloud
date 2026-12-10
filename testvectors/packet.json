@@ -1,0 +1,22 @@
+{
+  "name": "packet",
+  "gk": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "k_pkt": "cC4bZfgmBX-IiEoQHAhKITkzMDxbkTobTQsydFZlG-8",
+  "k_name": "ivBBzOlDZ6OAanV5nt4WUl1iIQ1pbUO6sHbedY8izSA",
+  "k_pic": "bOAD7gy2KxhWCP-g63Z2HAhq4bs8KAe7Qv_RAExQxb8",
+  "sign_pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzwifv0NzCI3m3sL1JZfU4S3_L62STSBJl8exTdVE3n5BNbD_KNqFC93c9EuGkgcVcaeFqM_RnYru-f2qXnXCpg",
+  "sign_priv_pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg_Zl1W5tIculiCKawrE2dbapi8XkVx0xwsOjjUVM5_cuhRANCAATPCJ-_Q3MIjebewvUll9ThLf8vrZJNIEmXx7FN1UTefkE1sP8o2oUL3dz0S4aSBxVxp4Woz9Gdiu75_apedcKm",
+  "device": "3df83e156f6ab23db4256f6747de742d",
+  "envelope": {
+    "h": "{\u0022v\u0022:1,\u0022kind\u0022:\u0022changes\u0022,\u0022group\u0022:\u002200112233445566778899aabbccddeeff\u0022,\u0022epoch\u0022:1,\u0022sender\u0022:\u00223df83e156f6ab23db4256f6747de742d\u0022,\u0022seq\u0022:1,\u0022id\u0022:\u00220123456789abcdef0123456789abcdef\u0022,\u0022to\u0022:null,\u0022created\u0022:1796900000000}",
+    "n": "3NqPJmgDQ8zv4sTK",
+    "c": "ia7Kc6j5QITAEG0IylV13PYPlaOTQv2OV-KeXuocRvWD4qsh_KGM2lSvGgJgmYj2QVZUhhCdoXQiMY5NZRshOcgSgU3oo6YLVpqXol1yC5_aQfpzFja9ysCP__mJ06BMPgvKFUyWR9sMwJt9MmUNbqXylI5xTV2CL7OHq6kgEfalk1cykRalfhGuHMbWxmrszec4U6knYfxBbj39gAs",
+    "s": "MEYCIQCF_oTCYR7VL3h1-GgDYO16-WKEUKtxU05LjADOxqb5zQIhAPPDeUb4rB1F9OIv7dBfxSvj_o8kq9EDEQXIhGbAG1zQ"
+  },
+  "plaintext_json": "{\u0022schema\u0022:14,\u0022changes\u0022:[{\u0022op\u0022:\u0022set\u0022,\u0022t\u0022:\u0022medication\u0022,\u0022k\u0022:[\u0022apap500\u0022],\u0022f\u0022:{\u0022dosage\u0022:\u0022650mg\u0022},\u0022h\u0022:{\u0022dosage\u0022:\u00221796900000000-00000-3df83e156f6ab23db4256f6747de742d\u0022}}]}",
+  "device_name_sealed": "1gmVAhx6yA9oB4pRy2koNH6HUn1zN6hA6-i9hKPfsiw",
+  "device_name": "Kobo",
+  "picture_id_of_bytes_00010203": "6b4ab80fb780d7959e7868c4d59a19a8",
+  "recovery_code": "mmcc1:00112233445566778899aabbccddeeff:AABQMCIMB4JBKGA3DYQSIJZKFU",
+  "backup_token": "FPascctzQTRKmy-LC65gfgzKU3x7uV-kDvW1EBbvSQo"
+}

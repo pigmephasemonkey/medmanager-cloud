@@ -1,0 +1,10 @@
+Options -Indexes
+RewriteEngine On
+# Let's Encrypt (CertSage) writes challenges under the main site; keep sending them there.
+RewriteRule ^\.well-known/acme-challenge/([A-Za-z0-9_-]+)$ http://dev.stealthit.ca/.well-known/acme-challenge/$1 [R=302,L]
+RewriteCond %{HTTPS} !=on
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+RewriteRule ^index\.php$ - [L]
+RewriteRule ^v1/ index.php [L]
+RewriteRule .* - [R=404,L]
+SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1

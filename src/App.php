@@ -1,0 +1,841 @@
+<?php
+declare(strict_types=1);
+
+namespace MmCloud;
+
+use PDO;
+use Throwable;
+
+/** Error that maps to an HTTP status and a JSON error body. */
+final class HttpError extends \Exception
+{
+    public function __construct(public int $status, public string $err, string $message = '')
+    {
+        parent::__construct($message !== "" ? $message : $err);
+    }
+}
+
+/** Cloud Connect blind relay. See PROTOCOL.md. */
+final class App
+{
+    public const VERSION = '1.0.0';
+    private const DAY = 86400000;
+    private const RETENTION_MS = 60 * self::DAY;
+    private const MAX_PACKET_BYTES = 5 * 1024 * 1024;
+    private const GROUP_QUOTA_BYTES = 500 * 1024 * 1024;
+    private const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey'];
+
+    private PDO $db;
+    private array $config;
+    private ?array $device = null; // authenticated device row
+    private int $now;
+    private string $ip;
+
+    public function __construct(PDO $db, array $config, ?int $nowMs = null)
+    {
+        $this->db = $db;
+        $this->config = $config;
+        $this->now = $nowMs ?? (int) floor(microtime(true) * 1000);
+    }
+
+    // ---------------------------------------------------------------- entry
+
+    /** @return array{0:int,1:array} status and JSON body */
+    public function handle(string $method, string $uri, string $body, array $headers, string $ip): array
+    {
+        $this->ip = $ip;
+        $this->device = null;
+        try {
+            $path = parse_url($uri, PHP_URL_PATH) ?: '/';
+            $pos = strpos($path, '/v1/');
+            if ($pos === false) {
+                throw new HttpError(404, 'not_found');
+            }
+            $path = substr($path, $pos);
+            parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
+            $this->rateLimit('ip:' . $ip, 600, 60000);
+            if (random_int(1, 200) === 1) {
+                $this->cleanup();
+            }
+            return [200, $this->route($method, $path, $body, $query, $headers)];
+        } catch (HttpError $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            return [$e->status, ['error' => $e->err, 'message' => $e->getMessage()]];
+        }
+    }
+
+    private function route(string $m, string $path, string $body, array $q, array $headers): array
+    {
+        $seg = explode('/', trim($path, '/')); // ["v1", ...]
+        $r = implode('/', array_slice($seg, 1));
+        $id = $seg[2] ?? '';
+
+        if ($m === 'GET' && $r === 'ping') {
+            return ['ok' => true, 'version' => self::VERSION, 'time' => $this->now];
+        }
+        if ($m === 'POST' && $r === 'cron') {
+            $this->requireCronKey($q, $headers);
+            return $this->cleanup();
+        }
+        if ($m === 'POST' && $r === 'auth/challenge') {
+            return $this->authChallenge($this->json($body));
+        }
+        if ($m === 'POST' && $r === 'auth/token') {
+            return $this->authToken($this->json($body));
+        }
+        if ($m === 'POST' && $r === 'groups') {
+            return $this->createGroup($this->signed($path, $body));
+        }
+        if ($m === 'POST' && $r === 'pairing/join') {
+            return $this->pairingJoin($this->signed($path, $body));
+        }
+        if ($m === 'POST' && preg_match('#^pairing/([0-9a-f]{32})/status$#', $r, $mm)) {
+            return $this->pairingStatus($mm[1], $this->signed($path, $body));
+        }
+        if ($m === 'POST' && $r === 'backup/fetch') {
+            return $this->backupFetch($this->json($body));
+        }
+
+        $this->authenticate($headers);
+
+        switch (true) {
+            case $m === 'GET' && $r === 'groups/self':
+                return $this->groupSelf();
+            case $m === 'POST' && $r === 'groups/epoch':
+                return $this->groupEpoch($this->json($body));
+            case $m === 'POST' && $r === 'pairing':
+                return $this->pairingStart($this->json($body));
+            case $m === 'GET' && preg_match('#^pairing/([0-9a-f]{32})$#', $r, $mm) === 1:
+                return $this->pairingGet($mm[1]);
+            case $m === 'POST' && preg_match('#^pairing/([0-9a-f]{32})/approve$#', $r, $mm) === 1:
+                return $this->pairingApprove($mm[1], $this->json($body));
+            case $m === 'POST' && preg_match('#^pairing/([0-9a-f]{32})/cancel$#', $r, $mm) === 1:
+                return $this->pairingCancel($mm[1]);
+            case $m === 'GET' && $r === 'devices':
+                return $this->devices();
+            case $m === 'PUT' && $r === 'devices/self':
+                return $this->deviceRename($this->json($body));
+            case $m === 'POST' && $r === 'devices/self/resynced':
+                return $this->deviceResynced();
+            case $m === 'POST' && preg_match('#^devices/([0-9a-f]{32})/revoke$#', $r, $mm) === 1:
+                return $this->deviceRevoke($mm[1]);
+            case $m === 'POST' && $r === 'packets':
+                return $this->packetUpload($body);
+            case $m === 'GET' && $r === 'packets':
+                return $this->packetFetch($q);
+            case $m === 'POST' && $r === 'packets/ack':
+                return $this->packetAck($this->json($body));
+            case $m === 'POST' && $r === 'packets/skip':
+                return $this->packetSkip($this->json($body));
+            case $m === 'PUT' && $r === 'backup':
+                return $this->backupPut($this->json($body));
+            case $m === 'DELETE' && $r === 'backup':
+                return $this->backupDelete();
+        }
+        throw new HttpError(404, 'not_found');
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private function json(string $body): array
+    {
+        $v = json_decode($body, true);
+        if (!is_array($v)) {
+            throw new HttpError(400, 'bad_json');
+        }
+        return $v;
+    }
+
+    private function str(array $a, string $k, string $pattern = '/^.{1,10000}$/s'): string
+    {
+        $v = $a[$k] ?? null;
+        if (!is_string($v) || !preg_match($pattern, $v)) {
+            throw new HttpError(400, 'bad_field', "bad or missing field: $k");
+        }
+        return $v;
+    }
+
+    private function int(array $a, string $k, int $min = 0, int $max = PHP_INT_MAX): int
+    {
+        $v = $a[$k] ?? null;
+        if (!is_int($v) || $v < $min || $v > $max) {
+            throw new HttpError(400, 'bad_field', "bad or missing field: $k");
+        }
+        return $v;
+    }
+
+    private const HEX32 = '/^[0-9a-f]{32}$/';
+    private const HEX64 = '/^[0-9a-f]{64}$/';
+    private const B64U = '/^[A-Za-z0-9_-]+$/D';
+
+    public static function b64u(string $bin): string
+    {
+        return rtrim(strtr(base64_encode($bin), '+/', '-_'), '=');
+    }
+
+    public static function unb64u(string $s): string
+    {
+        $r = base64_decode(strtr($s, '-_', '+/'), true);
+        if ($r === false) {
+            throw new HttpError(400, 'bad_base64');
+        }
+        return $r;
+    }
+
+    /** P-256 SPKI (base64url) → PEM, checked to be a P-256 EC key. */
+    public static function pem(string $spkiB64u): string
+    {
+        $der = self::unb64u($spkiB64u);
+        $pem = "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($der), 64, "\n") . "-----END PUBLIC KEY-----\n";
+        $key = openssl_pkey_get_public($pem);
+        if ($key === false) {
+            throw new HttpError(400, 'bad_key');
+        }
+        $d = openssl_pkey_get_details($key);
+        if (($d['type'] ?? null) !== OPENSSL_KEYTYPE_EC || ($d['ec']['curve_name'] ?? '') !== 'prime256v1') {
+            throw new HttpError(400, 'bad_key', 'key must be P-256');
+        }
+        return $pem;
+    }
+
+    public static function deviceIdOf(string $spkiB64u): string
+    {
+        return substr(hash('sha256', self::unb64u($spkiB64u)), 0, 32);
+    }
+
+    public static function verify(string $spkiB64u, string $message, string $sigB64u): bool
+    {
+        $sig = self::unb64u($sigB64u);
+        return openssl_verify($message, $sig, self::pem($spkiB64u), OPENSSL_ALGO_SHA256) === 1;
+    }
+
+    /** Signed request: {"p": payload-json-string, "s": sig}. Key = payload.device.sign_pub. */
+    private function signed(string $path, string $body): array
+    {
+        $outer = $this->json($body);
+        $p = $this->str($outer, 'p', '/^\{.*\}$/sD');
+        if (strlen($p) > 200000) {
+            throw new HttpError(413, 'too_large');
+        }
+        $s = $this->str($outer, 's', self::B64U);
+        $payload = $this->json($p);
+        $dev = $payload['device'] ?? null;
+        if (!is_array($dev)) {
+            throw new HttpError(400, 'bad_field', 'device');
+        }
+        $pub = $this->str($dev, 'sign_pub', self::B64U);
+        $id = $this->str($dev, 'id', self::HEX32);
+        if (self::deviceIdOf($pub) !== $id) {
+            throw new HttpError(400, 'bad_device_id');
+        }
+        $ts = $this->int($payload, 'ts');
+        if (abs($ts - $this->now) > 5 * 60000) {
+            throw new HttpError(400, 'stale_request');
+        }
+        if (!self::verify($pub, "mmcc v1 req\n" . $path . "\n" . $p, $s)) {
+            throw new HttpError(401, 'bad_signature');
+        }
+        return $payload;
+    }
+
+    private function q(string $sql, array $args = []): \PDOStatement
+    {
+        $st = $this->db->prepare($sql);
+        $st->execute($args);
+        return $st;
+    }
+
+    private function one(string $sql, array $args = []): ?array
+    {
+        $r = $this->q($sql, $args)->fetch(PDO::FETCH_ASSOC);
+        return $r === false ? null : $r;
+    }
+
+    private function rateLimit(string $key, int $max, int $windowMs): void
+    {
+        $row = $this->one('SELECT window_start, count FROM rate_limits WHERE k = ?', [$key]);
+        if ($row === null || $this->now - (int) $row['window_start'] >= $windowMs) {
+            $this->q('REPLACE INTO rate_limits (k, window_start, count) VALUES (?, ?, 1)', [$key, $this->now]);
+            return;
+        }
+        if ((int) $row['count'] >= $max) {
+            throw new HttpError(429, 'rate_limited');
+        }
+        $this->q('UPDATE rate_limits SET count = count + 1 WHERE k = ?', [$key]);
+    }
+
+    private function requireCronKey(array $q, array $headers): void
+    {
+        $key = (string) ($this->config['cron_key'] ?? '');
+        $given = (string) ($headers['x-cron-key'] ?? ($q['key'] ?? ''));
+        if ($key === '' || !hash_equals($key, $given)) {
+            throw new HttpError(403, 'forbidden');
+        }
+    }
+
+    private function authenticate(array $headers): void
+    {
+        $h = (string) ($headers['authorization'] ?? '');
+        if (!preg_match('/^Bearer ([A-Za-z0-9_-]{20,100})$/', $h, $m)) {
+            throw new HttpError(401, 'no_token');
+        }
+        $row = $this->one(
+            'SELECT d.* FROM tokens t JOIN devices d ON d.id = t.device_id WHERE t.token_hash = ? AND t.expires > ?',
+            [hash('sha256', $m[1]), $this->now]
+        );
+        if ($row === null || $row['status'] !== 'approved') {
+            throw new HttpError(401, 'bad_token');
+        }
+        $this->device = $row;
+        if ($row['last_seen'] === null || $this->now - (int) $row['last_seen'] > 60000) {
+            $this->q('UPDATE devices SET last_seen = ? WHERE id = ?', [$this->now, $row['id']]);
+        }
+    }
+
+    private function requireWriter(): void
+    {
+        if ((int) $this->device['view_only'] === 1) {
+            throw new HttpError(403, 'view_only');
+        }
+    }
+
+    private function group(string $id): array
+    {
+        $g = $this->one('SELECT * FROM sync_groups WHERE id = ?', [$id]);
+        if ($g === null) {
+            throw new HttpError(404, 'no_group');
+        }
+        return $g;
+    }
+
+    private static function kdfOut(array $g): array
+    {
+        return json_decode($g['kdf'], true);
+    }
+
+    // ---------------------------------------------------------------- auth
+
+    private function authChallenge(array $in): array
+    {
+        $dev = $this->str($in, 'device', self::HEX32);
+        $this->rateLimit('chal:' . $dev, 30, 60000);
+        $row = $this->one('SELECT status FROM devices WHERE id = ?', [$dev]);
+        if ($row === null || $row['status'] !== 'approved') {
+            throw new HttpError(403, 'not_approved');
+        }
+        $c = self::b64u(random_bytes(32));
+        $this->q('INSERT INTO challenges (challenge, device_id, expires) VALUES (?, ?, ?)', [$c, $dev, $this->now + 120000]);
+        return ['challenge' => $c, 'expires' => $this->now + 120000];
+    }
+
+    private function authToken(array $in): array
+    {
+        $dev = $this->str($in, 'device', self::HEX32);
+        $c = $this->str($in, 'challenge', self::B64U);
+        $sig = $this->str($in, 'sig', self::B64U);
+        $row = $this->one('SELECT * FROM challenges WHERE challenge = ? AND device_id = ?', [$c, $dev]);
+        $this->q('DELETE FROM challenges WHERE challenge = ?', [$c]); // single use
+        if ($row === null || (int) $row['expires'] < $this->now) {
+            throw new HttpError(401, 'bad_challenge');
+        }
+        $d = $this->one('SELECT * FROM devices WHERE id = ?', [$dev]);
+        if ($d === null || $d['status'] !== 'approved') {
+            throw new HttpError(403, 'not_approved');
+        }
+        if (!self::verify($d['sign_pub'], "mmcc v1 auth\n" . $c . "\n" . $dev, $sig)) {
+            throw new HttpError(401, 'bad_signature');
+        }
+        $token = self::b64u(random_bytes(32));
+        $exp = $this->now + 3600000;
+        $this->q('INSERT INTO tokens (token_hash, device_id, expires) VALUES (?, ?, ?)', [hash('sha256', $token), $dev, $exp]);
+        return ['token' => $token, 'expires' => $exp];
+    }
+
+    // ---------------------------------------------------------------- groups
+
+    private function createGroup(array $p): array
+    {
+        $this->rateLimit('group-create:' . $this->ip, 10, 3600000);
+        $gid = $this->str($p, 'group', self::HEX32);
+        $kdf = $p['kdf'] ?? null;
+        if (!is_array($kdf) || ($kdf['alg'] ?? '') !== 'pbkdf2-sha256') {
+            throw new HttpError(400, 'bad_field', 'kdf');
+        }
+        $iter = $this->int($kdf, 'iter', 10000, 10000000);
+        $salt = $this->str($kdf, 'salt', self::B64U);
+        $dev = $p['device'];
+        $did = $dev['id'];
+        $dh = $this->str($dev, 'dh_pub', self::B64U);
+        self::pem($dh);
+        $name = isset($dev['name']) ? $this->str($dev, 'name', self::B64U) : null;
+        if ($this->one('SELECT id FROM sync_groups WHERE id = ?', [$gid]) !== null
+            || $this->one('SELECT id FROM devices WHERE id = ?', [$did]) !== null) {
+            throw new HttpError(409, 'exists');
+        }
+        $this->db->beginTransaction();
+        $this->q('INSERT INTO sync_groups (id, epoch, kdf, created) VALUES (?, 1, ?, ?)',
+            [$gid, json_encode(['alg' => 'pbkdf2-sha256', 'iter' => $iter, 'salt' => $salt]), $this->now]);
+        $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, created) VALUES (?, ?, ?, ?, ?, \'approved\', 0, ?)',
+            [$did, $gid, $dev['sign_pub'], $dh, $name, $this->now]);
+        $this->db->commit();
+        return ['group' => $gid, 'epoch' => 1];
+    }
+
+    private function groupSelf(): array
+    {
+        $g = $this->group($this->device['group_id']);
+        return ['group' => $g['id'], 'epoch' => (int) $g['epoch'], 'kdf' => self::kdfOut($g)];
+    }
+
+    private function groupEpoch(array $in): array
+    {
+        $this->requireWriter();
+        $epoch = $this->int($in, 'epoch', 2);
+        $st = $this->q('UPDATE sync_groups SET epoch = ? WHERE id = ? AND epoch = ?', [$epoch, $this->device['group_id'], $epoch - 1]);
+        if ($st->rowCount() !== 1) {
+            throw new HttpError(409, 'epoch_conflict');
+        }
+        return ['epoch' => $epoch];
+    }
+
+    // ---------------------------------------------------------------- pairing
+
+    private function pairingStart(array $in): array
+    {
+        $this->requireWriter();
+        $codeHash = $this->str($in, 'code_hash', self::HEX64);
+        $viewOnly = !empty($in['view_only']) ? 1 : 0;
+        $id = bin2hex(random_bytes(16));
+        try {
+            $this->q('INSERT INTO pairings (id, group_id, code_hash, approver_id, view_only, status, created, expires) VALUES (?, ?, ?, ?, ?, \'open\', ?, ?)',
+                [$id, $this->device['group_id'], $codeHash, $this->device['id'], $viewOnly, $this->now, $this->now + 600000]);
+        } catch (\PDOException $e) {
+            throw new HttpError(409, 'code_in_use');
+        }
+        return ['pairing' => $id, 'expires' => $this->now + 600000];
+    }
+
+    private function pairingJoin(array $p): array
+    {
+        $key = 'join:' . $this->ip;
+        $codeHash = $this->str($p, 'code_hash', self::HEX64);
+        $dev = $p['device'];
+        $dh = $this->str($dev, 'dh_pub', self::B64U);
+        self::pem($dh);
+        $row = $this->one('SELECT * FROM pairings WHERE code_hash = ? AND status = \'open\' AND expires > ?', [$codeHash, $this->now]);
+        if ($row === null) {
+            $this->rateLimit($key, 5, 600000);
+            throw new HttpError(404, 'no_pairing');
+        }
+        $existing = $this->one('SELECT status FROM devices WHERE id = ?', [$dev['id']]);
+        if ($existing !== null) {
+            throw new HttpError(409, 'device_exists');
+        }
+        $this->db->beginTransaction();
+        $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created) VALUES (?, ?, ?, ?, \'pending\', ?, ?)',
+            [$dev['id'], $row['group_id'], $dev['sign_pub'], $dh, (int) $row['view_only'], $this->now]);
+        $this->q('UPDATE pairings SET status = \'joined\', new_device_id = ? WHERE id = ?', [$dev['id'], $row['id']]);
+        $this->db->commit();
+        $approver = $this->one('SELECT id, sign_pub, dh_pub FROM devices WHERE id = ?', [$row['approver_id']]);
+        $g = $this->group($row['group_id']);
+        return [
+            'pairing' => $row['id'],
+            'group' => $row['group_id'],
+            'approver' => $approver,
+            'kdf' => self::kdfOut($g),
+            'view_only' => (int) $row['view_only'] === 1,
+            'expires' => (int) $row['expires'],
+        ];
+    }
+
+    private function pairingStatus(string $id, array $p): array
+    {
+        $row = $this->one('SELECT * FROM pairings WHERE id = ?', [$id]);
+        if ($row === null || $row['new_device_id'] !== $p['device']['id']) {
+            throw new HttpError(404, 'no_pairing');
+        }
+        return ['status' => $this->pairingState($row)];
+    }
+
+    private function pairingState(array $row): string
+    {
+        if (in_array($row['status'], ['open', 'joined'], true) && (int) $row['expires'] <= $this->now) {
+            return 'expired';
+        }
+        return $row['status'] === 'joined' || $row['status'] === 'open' ? 'pending' : $row['status'];
+    }
+
+    private function pairingGet(string $id): array
+    {
+        $row = $this->one('SELECT * FROM pairings WHERE id = ? AND group_id = ?', [$id, $this->device['group_id']]);
+        if ($row === null) {
+            throw new HttpError(404, 'no_pairing');
+        }
+        $out = ['pairing' => $id, 'status' => $this->pairingState($row), 'view_only' => (int) $row['view_only'] === 1,
+            'approver' => $row['approver_id'], 'expires' => (int) $row['expires']];
+        if ($row['new_device_id'] !== null) {
+            $out['device'] = $this->one('SELECT id, sign_pub, dh_pub FROM devices WHERE id = ?', [$row['new_device_id']]);
+        }
+        if ($row['wrapped'] !== null && ($this->device['id'] === $row['new_device_id'] || $this->device['id'] === $row['approver_id'])) {
+            $out['wrapped'] = json_decode($row['wrapped'], true);
+            $nd = $this->one('SELECT approval FROM devices WHERE id = ?', [$row['new_device_id']]);
+            $out['approval'] = $nd['approval'] ?? null;
+            $out['kdf'] = self::kdfOut($this->group($row['group_id']));
+        }
+        return $out;
+    }
+
+    private function pairingApprove(string $id, array $in): array
+    {
+        $this->requireWriter();
+        $row = $this->one('SELECT * FROM pairings WHERE id = ? AND group_id = ?', [$id, $this->device['group_id']]);
+        if ($row === null || $row['status'] !== 'joined' || (int) $row['expires'] <= $this->now) {
+            throw new HttpError(409, 'not_joinable');
+        }
+        if ($row['approver_id'] !== $this->device['id']) {
+            throw new HttpError(403, 'not_approver');
+        }
+        $w = $in['wrapped'] ?? null;
+        if (!is_array($w)) {
+            throw new HttpError(400, 'bad_field', 'wrapped');
+        }
+        $wrapped = ['n' => $this->str($w, 'n', self::B64U), 'c' => $this->str($w, 'c', self::B64U)];
+        $approval = $this->str($in, 'approval', self::B64U);
+        $msg = "mmcc v1 approve\n" . $row['group_id'] . "\n" . $row['new_device_id'] . "\n" . ((int) $row['view_only'] === 1 ? '1' : '0');
+        if (!self::verify($this->device['sign_pub'], $msg, $approval)) {
+            throw new HttpError(400, 'bad_approval');
+        }
+        $this->db->beginTransaction();
+        $this->q('UPDATE pairings SET status = \'approved\', wrapped = ? WHERE id = ?', [json_encode($wrapped), $id]);
+        $this->q('UPDATE devices SET status = \'approved\', approved_by = ?, approval = ? WHERE id = ? AND status = \'pending\'',
+            [$this->device['id'], $approval, $row['new_device_id']]);
+        $this->db->commit();
+        return ['ok' => true, 'device' => $row['new_device_id']];
+    }
+
+    private function pairingCancel(string $id): array
+    {
+        $row = $this->one('SELECT * FROM pairings WHERE id = ? AND group_id = ?', [$id, $this->device['group_id']]);
+        if ($row === null) {
+            throw new HttpError(404, 'no_pairing');
+        }
+        if (in_array($row['status'], ['open', 'joined'], true)) {
+            $this->q('UPDATE pairings SET status = \'cancelled\' WHERE id = ?', [$id]);
+            if ($row['new_device_id'] !== null) {
+                $this->q('DELETE FROM devices WHERE id = ? AND status = \'pending\'', [$row['new_device_id']]);
+            }
+        }
+        return ['ok' => true];
+    }
+
+    // ---------------------------------------------------------------- devices
+
+    private function devices(): array
+    {
+        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, created, last_seen FROM devices WHERE group_id = ? AND status <> \'pending\' ORDER BY created',
+            [$this->device['group_id']])->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as &$r) {
+            $r['view_only'] = (int) $r['view_only'] === 1;
+            $r['created'] = (int) $r['created'];
+            $r['last_seen'] = $r['last_seen'] === null ? null : (int) $r['last_seen'];
+        }
+        return ['devices' => $rows, 'self' => $this->device['id']];
+    }
+
+    private function deviceRename(array $in): array
+    {
+        $name = $this->str($in, 'name', self::B64U);
+        if (strlen($name) > 2000) {
+            throw new HttpError(400, 'bad_field', 'name');
+        }
+        $this->q('UPDATE devices SET name = ? WHERE id = ?', [$name, $this->device['id']]);
+        return ['ok' => true];
+    }
+
+    private function deviceResynced(): array
+    {
+        $this->q('UPDATE devices SET needs_resync = 0 WHERE id = ?', [$this->device['id']]);
+        return ['ok' => true];
+    }
+
+    private function deviceRevoke(string $id): array
+    {
+        if ($id !== $this->device['id']) {
+            $this->requireWriter();
+        }
+        $target = $this->one('SELECT * FROM devices WHERE id = ? AND group_id = ?', [$id, $this->device['group_id']]);
+        if ($target === null) {
+            throw new HttpError(404, 'no_device');
+        }
+        $this->db->beginTransaction();
+        $this->q('UPDATE devices SET status = \'revoked\' WHERE id = ?', [$id]);
+        $this->q('DELETE FROM tokens WHERE device_id = ?', [$id]);
+        $this->q('DELETE FROM deliveries WHERE device_id = ? AND acked IS NULL', [$id]);
+        $this->q('UPDATE pairings SET status = \'cancelled\' WHERE approver_id = ? AND status IN (\'open\', \'joined\')', [$id]);
+        $this->db->commit();
+        $this->deleteDeliveredPackets();
+        return ['ok' => true];
+    }
+
+    // ---------------------------------------------------------------- packets
+
+    private function packetUpload(string $body): array
+    {
+        if (strlen($body) > self::MAX_PACKET_BYTES) {
+            throw new HttpError(413, 'too_large');
+        }
+        $env = $this->json($body);
+        $h = $this->str($env, 'h', '/^\{.{2,4000}\}$/s');
+        $n = $this->str($env, 'n', '/^[A-Za-z0-9_-]{16}$/');
+        $c = $this->str($env, 'c', self::B64U);
+        $s = $this->str($env, 's', self::B64U);
+        $hdr = $this->json($h);
+        $dev = $this->device;
+        if (($hdr['v'] ?? null) !== 1) {
+            throw new HttpError(400, 'bad_version');
+        }
+        $kind = $this->str($hdr, 'kind', '/^[a-z]{1,16}$/');
+        if (!in_array($kind, self::KINDS, true)) {
+            throw new HttpError(400, 'bad_kind');
+        }
+        if ($this->str($hdr, 'group', self::HEX32) !== $dev['group_id'] || $this->str($hdr, 'sender', self::HEX32) !== $dev['id']) {
+            throw new HttpError(403, 'wrong_sender');
+        }
+        $this->requireWriter();
+        $seq = $this->int($hdr, 'seq', 1);
+        $pktId = $this->str($hdr, 'id', self::HEX32);
+        $epoch = $this->int($hdr, 'epoch', 1);
+        $g = $this->group($dev['group_id']);
+        if ($epoch !== (int) $g['epoch']) {
+            throw new HttpError(409, 'wrong_epoch');
+        }
+        if (!self::verify($dev['sign_pub'], "mmcc v1 packet\n" . $h . "\n" . $n . "\n" . $c, $s)) {
+            throw new HttpError(400, 'bad_signature');
+        }
+        $existing = $this->one('SELECT pid, packet_id FROM packets WHERE sender = ? AND seq = ?', [$dev['id'], $seq]);
+        if ($existing !== null) {
+            if ($existing['packet_id'] === $pktId) {
+                return ['pid' => (int) $existing['pid'], 'duplicate' => true];
+            }
+            throw new HttpError(409, 'seq_used');
+        }
+        $approved = $this->q('SELECT id FROM devices WHERE group_id = ? AND status = \'approved\' AND id <> ?', [$dev['group_id'], $dev['id']])
+            ->fetchAll(PDO::FETCH_COLUMN);
+        $to = $hdr['to'] ?? null;
+        if ($to === null) {
+            $recipients = $approved;
+        } elseif (is_array($to)) {
+            $recipients = array_values(array_intersect($approved, array_filter($to, 'is_string')));
+        } else {
+            throw new HttpError(400, 'bad_field', 'to');
+        }
+        $used = (int) ($this->one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', [$dev['group_id']])['s'] ?? 0);
+        if ($used + strlen($body) > self::GROUP_QUOTA_BYTES) {
+            throw new HttpError(507, 'quota');
+        }
+        if ($recipients === []) {
+            return ['pid' => null, 'recipients' => 0];
+        }
+        $this->db->beginTransaction();
+        try {
+            $this->q('INSERT INTO packets (group_id, sender, seq, kind, packet_id, env, size, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$dev['group_id'], $dev['id'], $seq, $kind, $pktId, $body, strlen($body), $this->now, $this->now + self::RETENTION_MS]);
+        } catch (\PDOException $e) {
+            $this->db->rollBack();
+            throw new HttpError(409, 'duplicate_packet');
+        }
+        $pid = (int) $this->db->lastInsertId();
+        $ins = $this->db->prepare('INSERT INTO deliveries (pid, device_id) VALUES (?, ?)');
+        foreach ($recipients as $r) {
+            $ins->execute([$pid, $r]);
+        }
+        $this->db->commit();
+        return ['pid' => $pid, 'recipients' => count($recipients)];
+    }
+
+    private function kindsParam(mixed $v): array
+    {
+        $kinds = is_string($v) && $v !== '' ? explode(',', $v) : (is_array($v) ? $v : self::KINDS);
+        $kinds = array_values(array_intersect(self::KINDS, $kinds));
+        if ($kinds === []) {
+            throw new HttpError(400, 'bad_kinds');
+        }
+        return $kinds;
+    }
+
+    private function packetFetch(array $q): array
+    {
+        $kinds = $this->kindsParam($q['kinds'] ?? null);
+        $limit = max(1, min(100, (int) ($q['limit'] ?? 50)));
+        $in = implode(',', array_fill(0, count($kinds), '?'));
+        $rows = $this->q("SELECT p.pid, p.env FROM deliveries d JOIN packets p ON p.pid = d.pid
+                          WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($in)
+                          ORDER BY p.pid LIMIT " . ($limit + 1), array_merge([$this->device['id']], $kinds))->fetchAll(PDO::FETCH_ASSOC);
+        $more = count($rows) > $limit;
+        $rows = array_slice($rows, 0, $limit);
+        $out = [];
+        foreach ($rows as $r) {
+            $out[] = ['pid' => (int) $r['pid'], 'env' => json_decode($r['env'], true)];
+        }
+        return ['packets' => $out, 'more' => $more, 'resync' => (int) $this->device['needs_resync'] === 1];
+    }
+
+    private function packetAck(array $in): array
+    {
+        $pids = $in['pids'] ?? null;
+        if (!is_array($pids) || count($pids) > 1000) {
+            throw new HttpError(400, 'bad_field', 'pids');
+        }
+        $pids = array_values(array_filter($pids, 'is_int'));
+        if ($pids === []) {
+            return ['acked' => 0];
+        }
+        $inq = implode(',', array_fill(0, count($pids), '?'));
+        $st = $this->q("UPDATE deliveries SET acked = ? WHERE device_id = ? AND acked IS NULL AND pid IN ($inq)",
+            array_merge([$this->now, $this->device['id']], $pids));
+        $this->deleteDeliveredPackets($pids);
+        return ['acked' => $st->rowCount()];
+    }
+
+    private function packetSkip(array $in): array
+    {
+        $kinds = $this->kindsParam($in['kinds'] ?? null);
+        $inq = implode(',', array_fill(0, count($kinds), '?'));
+        $pids = $this->q("SELECT d.pid FROM deliveries d JOIN packets p ON p.pid = d.pid WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($inq)",
+            array_merge([$this->device['id']], $kinds))->fetchAll(PDO::FETCH_COLUMN);
+        $pids = array_map('intval', $pids);
+        $n = 0;
+        foreach (array_chunk($pids, 500) as $chunk) {
+            $n += $this->packetAck(['pids' => $chunk])['acked'];
+        }
+        return ['skipped' => $n];
+    }
+
+    /** Remove packets that every recipient has acknowledged. */
+    private function deleteDeliveredPackets(?array $pids = null): void
+    {
+        if ($pids === null) {
+            $this->q('DELETE FROM packets WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.pid = packets.pid AND d.acked IS NULL)');
+            $this->q('DELETE FROM deliveries WHERE NOT EXISTS (SELECT 1 FROM packets p WHERE p.pid = deliveries.pid)');
+            return;
+        }
+        $inq = implode(',', array_fill(0, count($pids), '?'));
+        $done = $this->q("SELECT pid FROM deliveries WHERE pid IN ($inq) GROUP BY pid HAVING SUM(acked IS NULL) = 0", $pids)
+            ->fetchAll(PDO::FETCH_COLUMN);
+        if ($done !== []) {
+            $inq2 = implode(',', array_fill(0, count($done), '?'));
+            $this->q("DELETE FROM packets WHERE pid IN ($inq2)", $done);
+            $this->q("DELETE FROM deliveries WHERE pid IN ($inq2)", $done);
+        }
+    }
+
+    // ---------------------------------------------------------------- backup
+
+    private function serverKey(): string
+    {
+        $k = self::unb64u((string) ($this->config['server_key'] ?? ''));
+        if (strlen($k) !== 32) {
+            throw new HttpError(500, 'server_key_missing');
+        }
+        return $k;
+    }
+
+    private function backupPut(array $in): array
+    {
+        $this->requireWriter();
+        $tokenHash = $this->str($in, 'token_hash', self::HEX64);
+        $blob = $this->str($in, 'blob', self::B64U);
+        if (strlen($blob) < 20 || strlen($blob) > 20000) {
+            throw new HttpError(400, 'bad_field', 'blob');
+        }
+        $nonce = random_bytes(12);
+        $ct = openssl_encrypt($blob, 'aes-256-gcm', $this->serverKey(), OPENSSL_RAW_DATA, $nonce, $tag, $this->device['group_id']);
+        $enc = self::b64u($nonce . $ct . $tag);
+        $this->q('REPLACE INTO backups (group_id, token_hash, blob_enc, updated) VALUES (?, ?, ?, ?)',
+            [$this->device['group_id'], $tokenHash, $enc, $this->now]);
+        return ['ok' => true];
+    }
+
+    private function backupFetch(array $in): array
+    {
+        $this->rateLimit('bk-ip:' . $this->ip, 5, 600000);
+        $gid = $this->str($in, 'group', self::HEX32);
+        $this->rateLimit('bk-group:' . $gid, 10, 3600000);
+        $token = $this->str($in, 'token', self::B64U);
+        $row = $this->one('SELECT * FROM backups WHERE group_id = ?', [$gid]);
+        if ($row === null || !hash_equals($row['token_hash'], hash('sha256', $token))) {
+            throw new HttpError(404, 'no_backup');
+        }
+        $raw = self::unb64u($row['blob_enc']);
+        $blob = openssl_decrypt(substr($raw, 12, -16), 'aes-256-gcm', $this->serverKey(), OPENSSL_RAW_DATA, substr($raw, 0, 12), substr($raw, -16), $gid);
+        if ($blob === false) {
+            throw new HttpError(500, 'backup_unreadable');
+        }
+        return ['blob' => $blob, 'kdf' => self::kdfOut($this->group($gid))];
+    }
+
+    private function backupDelete(): array
+    {
+        $this->requireWriter();
+        $this->q('DELETE FROM backups WHERE group_id = ?', [$this->device['group_id']]);
+        return ['ok' => true];
+    }
+
+    // ---------------------------------------------------------------- maintenance
+
+    public function cleanup(): array
+    {
+        $c = $this->q('DELETE FROM challenges WHERE expires < ?', [$this->now])->rowCount();
+        $t = $this->q('DELETE FROM tokens WHERE expires < ?', [$this->now])->rowCount();
+        $expiredPairings = $this->q('SELECT id, new_device_id FROM pairings WHERE status IN (\'open\', \'joined\') AND expires < ?', [$this->now])
+            ->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($expiredPairings as $p) {
+            $this->q('UPDATE pairings SET status = \'expired\' WHERE id = ?', [$p['id']]);
+            if ($p['new_device_id'] !== null) {
+                $this->q('DELETE FROM devices WHERE id = ? AND status = \'pending\'', [$p['new_device_id']]);
+            }
+        }
+        $this->q('DELETE FROM pairings WHERE expires < ?', [$this->now - 7 * self::DAY]);
+        $old = $this->q('SELECT pid FROM packets WHERE expires < ?', [$this->now])->fetchAll(PDO::FETCH_COLUMN);
+        foreach (array_chunk($old, 500) as $chunk) {
+            $inq = implode(',', array_fill(0, count($chunk), '?'));
+            $this->q("UPDATE devices SET needs_resync = 1 WHERE id IN (SELECT device_id FROM deliveries WHERE acked IS NULL AND pid IN ($inq))", $chunk);
+            $this->q("DELETE FROM deliveries WHERE pid IN ($inq)", $chunk);
+            $this->q("DELETE FROM packets WHERE pid IN ($inq)", $chunk);
+        }
+        $this->q('DELETE FROM rate_limits WHERE window_start < ?', [$this->now - self::DAY]);
+        return ['challenges' => $c, 'tokens' => $t, 'pairings' => count($expiredPairings), 'packets' => count($old)];
+    }
+
+    /** Apply migrations/NNN_*.sql not yet applied (tracked in schema_migrations). */
+    public static function migrate(PDO $db, string $dir): void
+    {
+        $db->exec('CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(100) NOT NULL PRIMARY KEY, applied BIGINT NOT NULL)');
+        $done = $db->query('SELECT name FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN);
+        $files = glob(rtrim($dir, '/') . '/*.sql') ?: [];
+        sort($files);
+        foreach ($files as $f) {
+            $name = basename($f);
+            if (in_array($name, $done, true)) {
+                continue;
+            }
+            $lock = $db->query("SELECT GET_LOCK('mmcc_migrate', 10)")->fetchColumn();
+            try {
+                if (in_array($name, $db->query('SELECT name FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN), true)) {
+                    continue;
+                }
+                $sql = preg_replace('/^\s*--.*$/m', '', (string) file_get_contents($f));
+                foreach (array_filter(array_map('trim', explode(';', $sql))) as $stmt) {
+                    $db->exec($stmt);
+                }
+                $db->prepare('INSERT INTO schema_migrations (name, applied) VALUES (?, ?)')->execute([$name, (int) (microtime(true) * 1000)]);
+            } finally {
+                if ($lock) {
+                    $db->query("SELECT RELEASE_LOCK('mmcc_migrate')");
+                }
+            }
+        }
+    }
+}

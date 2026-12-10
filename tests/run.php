@@ -1,0 +1,277 @@
+<?php
+// Server tests: php tests/run.php  (needs a MariaDB database; env MMCC_TEST_DSN/USER/PASS)
+declare(strict_types=1);
+require dirname(__DIR__) . '/src/App.php';
+
+use MmCloud\App;
+
+$dsn = getenv('MMCC_TEST_DSN') ?: 'mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4';
+$db = new PDO($dsn, getenv('MMCC_TEST_USER') ?: 'mmcc', getenv('MMCC_TEST_PASS') ?: 'testpw',
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false, PDO::ATTR_STRINGIFY_FETCHES => true]);
+foreach ($db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $t) {
+    $db->exec("DROP TABLE `$t`");
+}
+App::migrate($db, dirname(__DIR__) . '/migrations');
+App::migrate($db, dirname(__DIR__) . '/migrations'); // idempotent
+
+$config = ['server_key' => App::b64u(random_bytes(32)), 'cron_key' => 'cronsecret'];
+$fails = 0;
+$checks = 0;
+function check(bool $ok, string $what): void
+{
+    global $fails, $checks;
+    $checks++;
+    if (!$ok) {
+        $fails++;
+        echo "FAIL: $what\n";
+    }
+}
+
+final class Dev
+{
+    public $sign;
+    public $dh;
+    public string $signPub;
+    public string $dhPub;
+    public string $id;
+    public ?string $token = null;
+
+    public function __construct()
+    {
+        $o = ['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC];
+        $this->sign = openssl_pkey_new($o);
+        $this->dh = openssl_pkey_new($o);
+        $this->signPub = self::spki($this->sign);
+        $this->dhPub = self::spki($this->dh);
+        $this->id = App::deviceIdOf($this->signPub);
+    }
+
+    private static function spki($k): string
+    {
+        $pem = openssl_pkey_get_details($k)['key'];
+        return App::b64u(base64_decode(preg_replace('/-----[^-]+-----|\s/', '', $pem)));
+    }
+
+    public function sig(string $msg): string
+    {
+        openssl_sign($msg, $s, $this->sign, OPENSSL_ALGO_SHA256);
+        return App::b64u($s);
+    }
+
+    public function devJson(): array
+    {
+        return ['id' => $this->id, 'sign_pub' => $this->signPub, 'dh_pub' => $this->dhPub];
+    }
+}
+
+$now = 1796900000000;
+function call(string $m, string $path, $body = null, ?Dev $auth = null, string $ip = '10.0.0.1', ?int $at = null): array
+{
+    global $db, $config, $now;
+    $app = new App($db, $config, $at ?? $now);
+    $h = $auth && $auth->token ? ['authorization' => 'Bearer ' . $auth->token] : [];
+    return $app->handle($m, '/medmanager.stealthit.ca' . $path, is_string($body) ? $body : json_encode($body ?? new stdClass()), $h, $ip);
+}
+function signed(Dev $d, string $path, array $payload, string $ip = '10.0.0.1'): array
+{
+    global $now;
+    $payload['device'] = ($payload['device'] ?? []) + $d->devJson();
+    $payload['ts'] = $now;
+    $p = json_encode($payload);
+    return call('POST', $path, ['p' => $p, 's' => $d->sig("mmcc v1 req\n" . $path . "\n" . $p)], null, $ip);
+}
+function login(Dev $d): array
+{
+    [$st, $c] = call('POST', '/v1/auth/challenge', ['device' => $d->id]);
+    if ($st !== 200) {
+        return [$st, $c];
+    }
+    [$st, $t] = call('POST', '/v1/auth/token', ['device' => $d->id, 'challenge' => $c['challenge'], 'sig' => $d->sig("mmcc v1 auth\n" . $c['challenge'] . "\n" . $d->id)]);
+    if ($st === 200) {
+        $d->token = $t['token'];
+    }
+    return [$st, $t];
+}
+$seqs = [];
+function packet(Dev $d, string $group, string $kind = 'changes', $to = null, int $epoch = 1, ?int $seq = null, ?string $id = null): string
+{
+    global $seqs, $now;
+    $seq ??= ($seqs[$d->id] = ($seqs[$d->id] ?? 0) + 1);
+    $h = json_encode(['v' => 1, 'kind' => $kind, 'group' => $group, 'epoch' => $epoch, 'sender' => $d->id, 'seq' => $seq,
+        'id' => $id ?? bin2hex(random_bytes(16)), 'to' => $to, 'created' => $now]);
+    $n = App::b64u(random_bytes(12));
+    $c = App::b64u(random_bytes(200));
+    return json_encode(['h' => $h, 'n' => $n, 'c' => $c, 's' => $d->sig("mmcc v1 packet\n$h\n$n\n$c")]);
+}
+
+// ---- ping, 404
+[$st, $r] = call('GET', '/v1/ping');
+check($st === 200 && $r['ok'] === true, 'ping');
+check(call('GET', '/nothing')[0] === 404, 'outside /v1/ is 404');
+check(call('GET', '/v1/devices')[0] === 401, 'no token is 401');
+
+// ---- create group
+$a = new Dev();
+$group = bin2hex(random_bytes(16));
+$kdf = ['alg' => 'pbkdf2-sha256', 'iter' => 600000, 'salt' => App::b64u(random_bytes(16))];
+[$st, $r] = signed($a, '/v1/groups', ['group' => $group, 'kdf' => $kdf, 'device' => ['name' => 'QUJD']]);
+check($st === 200 && $r['epoch'] === 1, 'create group ' . json_encode($r));
+check(signed($a, '/v1/groups', ['group' => $group, 'kdf' => $kdf])[0] === 409, 'create twice is 409');
+
+// bad signature
+$p = json_encode(['group' => bin2hex(random_bytes(16)), 'kdf' => $kdf, 'device' => (new Dev())->devJson(), 'ts' => $now]);
+check(call('POST', '/v1/groups', ['p' => $p, 's' => $a->sig('wrong')])[0] === 401, 'bad request signature');
+// stale ts
+$d0 = new Dev();
+$p = json_encode(['group' => bin2hex(random_bytes(16)), 'kdf' => $kdf, 'device' => $d0->devJson(), 'ts' => $now - 600000]);
+check(call('POST', '/v1/groups', ['p' => $p, 's' => $d0->sig("mmcc v1 req\n/v1/groups\n$p")])[0] === 400, 'stale ts');
+// device id must match key
+$p = json_encode(['group' => bin2hex(random_bytes(16)), 'kdf' => $kdf, 'device' => ['id' => str_repeat('a', 32)] + $d0->devJson(), 'ts' => $now]);
+$pp = json_decode($p, true); $pp['device']['id'] = str_repeat('a', 32); $p = json_encode($pp);
+check(call('POST', '/v1/groups', ['p' => $p, 's' => $d0->sig("mmcc v1 req\n/v1/groups\n$p")])[0] === 400, 'device id mismatch');
+
+// ---- auth
+[$st, $r] = login($a);
+check($st === 200 && strlen($r['token']) > 20, 'login');
+[$st, $c] = call('POST', '/v1/auth/challenge', ['device' => $a->id]);
+check(call('POST', '/v1/auth/token', ['device' => $a->id, 'challenge' => $c['challenge'], 'sig' => $a->sig('nope')])[0] === 401, 'bad auth sig');
+check(call('POST', '/v1/auth/token', ['device' => $a->id, 'challenge' => $c['challenge'], 'sig' => $a->sig("mmcc v1 auth\n" . $c['challenge'] . "\n" . $a->id)])[0] === 401, 'challenge is single use');
+[$st, $r] = call('GET', '/v1/groups/self', null, $a);
+check($st === 200 && $r['kdf'] == $kdf && $r['group'] === $group, 'groups/self');
+
+// ---- pairing B (writer) and V (view-only)
+function pair(Dev $approver, Dev $new, bool $viewOnly, string $group): void
+{
+    $code = 'ABCD' . random_int(1000, 9999);
+    [$st, $r] = call('POST', '/v1/pairing', ['code_hash' => hash('sha256', $code), 'view_only' => $viewOnly], $approver);
+    check($st === 200, 'pairing start');
+    $pid = $r['pairing'];
+    [$st, $j] = signed($new, '/v1/pairing/join', ['code_hash' => hash('sha256', $code)]);
+    check($st === 200 && $j['pairing'] === $pid && $j['approver']['id'] === $approver->id && $j['view_only'] === $viewOnly, 'join');
+    [$st, $s] = signed($new, "/v1/pairing/$pid/status", []);
+    check($st === 200 && $s['status'] === 'pending', 'status pending');
+    check(login($new)[0] === 403, 'pending device cannot log in');
+    [$st, $g] = call('GET', "/v1/pairing/$pid", null, $approver);
+    check($st === 200 && $g['device']['id'] === $new->id, 'approver sees joined device');
+    $badApproval = $approver->sig("mmcc v1 approve\n$group\n{$new->id}\n" . ($viewOnly ? '0' : '1'));
+    check(call('POST', "/v1/pairing/$pid/approve", ['wrapped' => ['n' => 'AAAAAAAAAAAAAAAA', 'c' => 'AAAA'], 'approval' => $badApproval], $approver)[0] === 400, 'approval must sign view-only flag');
+    $approval = $approver->sig("mmcc v1 approve\n$group\n{$new->id}\n" . ($viewOnly ? '1' : '0'));
+    [$st, $r] = call('POST', "/v1/pairing/$pid/approve", ['wrapped' => ['n' => 'AAAAAAAAAAAAAAAA', 'c' => 'BBBB'], 'approval' => $approval], $approver);
+    check($st === 200, 'approve');
+    [$st, $s] = signed($new, "/v1/pairing/$pid/status", []);
+    check($s['status'] === 'approved', 'status approved');
+    check(login($new)[0] === 200, 'approved device logs in');
+    [$st, $g] = call('GET', "/v1/pairing/$pid", null, $new);
+    check($st === 200 && $g['wrapped']['c'] === 'BBBB', 'new device reads wrapped key');
+    check(signed($new, '/v1/pairing/join', ['code_hash' => hash('sha256', $code)])[0] === 404, 'code is single use');
+}
+$b = new Dev();
+pair($a, $b, false, $group);
+$v = new Dev();
+pair($a, $v, true, $group);
+
+[$st, $r] = call('GET', '/v1/devices', null, $b);
+check($st === 200 && count($r['devices']) === 3, 'devices list');
+check(call('POST', '/v1/pairing', ['code_hash' => hash('sha256', 'x')], $v)[0] === 403, 'view-only cannot start pairing');
+
+// join rate limit: 5 failures per IP / 10 min
+$x = new Dev();
+$codes = [];
+for ($i = 0; $i < 5; $i++) {
+    $codes[] = signed($x, '/v1/pairing/join', ['code_hash' => hash('sha256', "bad$i")], '10.9.9.9')[0];
+}
+check($codes === [404, 404, 404, 404, 404], 'failed joins 404');
+check(signed($x, '/v1/pairing/join', ['code_hash' => hash('sha256', 'bad6')], '10.9.9.9')[0] === 429, 'join rate limit');
+
+// ---- packets
+[$st, $r] = call('POST', '/v1/packets', packet($a, $group), $a);
+check($st === 200 && $r['recipients'] === 2, 'upload to all ' . json_encode($r));
+$pid1 = $r['pid'];
+[$st, $r] = call('POST', '/v1/packets', packet($a, $group, 'thumb', [$b->id]), $a);
+check($st === 200 && $r['recipients'] === 1, 'upload to one');
+check(call('POST', '/v1/packets', packet($v, $group), $v)[0] === 403, 'view-only cannot upload');
+check(call('POST', '/v1/packets', packet($b, $group, 'changes', null, 2), $b)[0] === 409, 'wrong epoch');
+check(call('POST', '/v1/packets', packet($a, $group, 'bogus'), $a)[0] === 400, 'bad kind');
+$forged = json_decode(packet($a, $group), true);
+$forged['c'] = App::b64u(random_bytes(10));
+check(call('POST', '/v1/packets', json_encode($forged), $a)[0] === 400, 'bad packet signature');
+check(call('POST', '/v1/packets', packet($a, $group), $b)[0] === 403, 'sender must be the token device');
+$dupId = bin2hex(random_bytes(16));
+$pk = packet($b, $group, 'changes', null, 1, 50, $dupId);
+check(call('POST', '/v1/packets', $pk, $b)[0] === 200, 'upload b');
+[$st, $r] = call('POST', '/v1/packets', $pk, $b);
+check($st === 200 && $r['duplicate'] === true, 'retry is idempotent');
+check(call('POST', '/v1/packets', packet($b, $group, 'changes', null, 1, 50), $b)[0] === 409, 'seq reuse refused');
+
+[$st, $r] = call('GET', '/v1/packets?kinds=changes,snapshot', null, $b);
+check($st === 200 && count($r['packets']) === 1 && $r['packets'][0]['pid'] === $pid1, 'b fetch changes');
+check(is_string($r['packets'][0]['env']['h']), 'env returned as object');
+[$st, $r] = call('GET', '/v1/packets', null, $b);
+check(count($r['packets']) === 2, 'b fetch all kinds');
+[$st, $r] = call('GET', '/v1/packets?limit=1', null, $v);
+check(count($r['packets']) === 1 && $r['more'] === true, 'v fetch limit/more');
+[$st, $r] = call('POST', '/v1/packets/skip', ['kinds' => ['thumb', 'picture']], $b);
+check($st === 200 && $r['skipped'] === 1, 'skip thumbs');
+[$st, $r] = call('POST', '/v1/packets/ack', ['pids' => [$pid1]], $b);
+check($r['acked'] === 1, 'b ack');
+check((int) $db->query("SELECT COUNT(*) FROM packets WHERE pid = $pid1")->fetchColumn() === 1, 'kept until all ack');
+call('POST', '/v1/packets/ack', ['pids' => [$pid1]], $v);
+check((int) $db->query("SELECT COUNT(*) FROM packets WHERE pid = $pid1")->fetchColumn() === 0, 'deleted after all ack');
+
+// ---- backup
+$tok = App::b64u(random_bytes(32));
+check(call('PUT', '/v1/backup', ['token_hash' => hash('sha256', $tok), 'blob' => App::b64u(random_bytes(100))], $v)[0] === 403, 'view-only cannot back up');
+$blob = App::b64u(random_bytes(100));
+check(call('PUT', '/v1/backup', ['token_hash' => hash('sha256', $tok), 'blob' => $blob], $a)[0] === 200, 'backup put');
+$stored = $db->query("SELECT blob_enc FROM backups")->fetchColumn();
+check(!str_contains($stored, $blob), 'backup encrypted at rest');
+[$st, $r] = call('POST', '/v1/backup/fetch', ['group' => $group, 'token' => $tok], null, '10.1.1.1');
+check($st === 200 && $r['blob'] === $blob && $r['kdf'] == $kdf, 'backup fetch');
+check(call('POST', '/v1/backup/fetch', ['group' => $group, 'token' => 'wrongtoken'], null, '10.1.1.1')[0] === 404, 'backup wrong token');
+for ($i = 0; $i < 3; $i++) {
+    call('POST', '/v1/backup/fetch', ['group' => $group, 'token' => 'x'], null, '10.1.1.1');
+}
+check(call('POST', '/v1/backup/fetch', ['group' => $group, 'token' => $tok], null, '10.1.1.1')[0] === 429, 'backup fetch rate limit');
+
+// ---- revoke and epoch
+check(call('POST', "/v1/devices/{$a->id}/revoke", null, $v)[0] === 403, 'view-only cannot revoke others');
+[$st, $r] = call('POST', "/v1/devices/{$v->id}/revoke", null, $a);
+check($st === 200, 'revoke');
+check(call('GET', '/v1/devices', null, $v)[0] === 401, 'revoked token dead');
+check(login($v)[0] === 403, 'revoked cannot log in');
+check(call('POST', '/v1/groups/epoch', ['epoch' => 3], $a)[0] === 409, 'epoch must be +1');
+check(call('POST', '/v1/groups/epoch', ['epoch' => 2], $a)[0] === 200, 'epoch bump');
+[$st, $r] = call('POST', '/v1/packets', packet($a, $group, 'rekey', [$b->id], 2), $a);
+check($st === 200 && $r['recipients'] === 1, 'rekey packet');
+check(call('POST', '/v1/packets', packet($a, $group, 'changes', null, 1), $a)[0] === 409, 'old epoch refused');
+
+// ---- expiry: undelivered packet older than 60 days sets resync
+[$st, $r] = call('POST', '/v1/packets', packet($a, $group, 'changes', null, 2), $a);
+$later = $now + 61 * 86400000;
+[$st, $r] = call('POST', '/v1/cron?key=cronsecret', null, null, '10.0.0.1', $later);
+check($st === 200 && $r['packets'] >= 1, 'cron expires packets ' . json_encode($r));
+check(call('POST', '/v1/cron?key=wrong', null, null, '10.0.0.1', $later)[0] === 403, 'cron key');
+login($b);
+login($a);
+// tokens expired at $later? token was issued at $now; fetch at $now still OK
+[$st, $r] = call('GET', '/v1/packets', null, $b);
+check($st === 200 && $r['resync'] === true && count($r['packets']) === 0, 'resync flag after expiry');
+call('POST', '/v1/devices/self/resynced', null, $b);
+[$st, $r] = call('GET', '/v1/packets', null, $b);
+check($r['resync'] === false, 'resync cleared');
+
+// ---- pairing cancel and expiry
+$code = 'ZZZZ2345';
+[$st, $r] = call('POST', '/v1/pairing', ['code_hash' => hash('sha256', $code)], $a); check($st === 200, 'pairing start 2 ' . json_encode($r));
+$n = new Dev();
+signed($n, '/v1/pairing/join', ['code_hash' => hash('sha256', $code)], '10.0.0.7');
+call('POST', "/v1/pairing/{$r['pairing']}/cancel", null, $a);
+[$st, $s] = signed($n, "/v1/pairing/{$r['pairing']}/status", []);
+check($s['status'] === 'cancelled', 'cancelled status');
+check((int) $db->query("SELECT COUNT(*) FROM devices WHERE id = '{$n->id}'")->fetchColumn() === 0, 'cancel removes pending device');
+
+// rename
+check(call('PUT', '/v1/devices/self', ['name' => 'bmV3bmFtZQ'], $b)[0] === 200, 'rename');
+
+echo ($fails === 0 ? "OK" : "FAILED") . ": $checks checks, $fails failed\n";
+exit($fails === 0 ? 0 : 1);

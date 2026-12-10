@@ -85,7 +85,7 @@ row plus all lists, split so each part's JSON is at most 1 MB before gzip. Each 
 self-contained merge; the receiver applies and commits one part at a time, and treats it as a merge,
 not a wipe.
 
-`thumb` and `picture` packets: body is the raw image bytes of one part, at most 1 MB (no gzip, no
+`thumb` and `picture` packets: body is the raw image bytes of one part, at most 512 KiB (no gzip, no
 JSON). The id is `hex(HMAC-SHA256(K_pic, whole image bytes))[0:32]`. Thumbnails go first (kind `thumb`),
 full pictures after (kind `picture`). A client that doesn't want them (the e-reader, a low-memory
 device) skips them with `POST /v1/packets/skip`.
@@ -307,7 +307,7 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","needs_resync","created","last_seen"}],"self"}` |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
-| `POST /v1/packets` | token | Upload one envelope (max 5 MB) |
+| `POST /v1/packets` | token | Upload one envelope (max 5 MB). Send it with `Content-Type: application/octet-stream`: the host's firewall answers 413 to an `application/json` body over 1 MB |
 | `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
 | `POST /v1/packets/ack` | token | `{"pids":[...]}` |
 | `POST /v1/packets/skip` | token | `{"kinds":["picture","thumb"]}`: ack every waiting packet of those kinds without downloading |

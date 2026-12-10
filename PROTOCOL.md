@@ -266,7 +266,10 @@ CREATE TABLE sync_picture_part (id TEXT NOT NULL, kind TEXT NOT NULL, part INTEG
    `approval` signs `"mmcc v1 approve\n" + group + "\n" + new device id + "\n" + (view_only ? "1" : "0")`.
 5. The new device authenticates (§7.1) and reads `GET /v1/pairing/{id}` → `wrapped`, computes the
    same `K_wrap` with the password, opens `GK`. Wrong password = the tag check fails; ask again.
-6. The approver then sends a `snapshot` packet `to` the new device.
+6. Approval sets the new device's `needs_resync`. Any writer that sees `needs_resync` on another device in
+   `GET /v1/devices` sends it a full `snapshot` (all parts, `to` = that device) once per epoch, then its
+   thumbnails. The new device applies every part and calls `POST /v1/devices/self/resynced`. A device told
+   `"resync":true` by `GET /v1/packets` (packets expired) has the same flag and gets a snapshot the same way.
 
 Rekey (after a revoke): a non-view-only device makes a new `GK`, calls `POST /v1/groups/epoch`, and
 sends one `rekey` packet per remaining device (`to` = that device). Its `c` is sealed with
@@ -301,8 +304,8 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
-| `GET /v1/devices` | token | `[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","created","last_seen"}]` |
-| `PUT /v1/devices/self` | token | `{"name"}` (name = sealed with `K_name`, b64url of nonce‖ct) |
+| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","needs_resync","created","last_seen"}],"self"}` |
+| `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
 | `POST /v1/packets` | token | Upload one envelope (max 5 MB) |
 | `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
@@ -326,7 +329,7 @@ tokens, pairings and packets.
 `R` = 16 random bytes (recovery key), shown as a QR code containing
 `mmcc1:<group>:<base32 R>` and printed underneath. Backup key `K_bk = HKDF(PK || R, salt = group id
 bytes, info = "mmcc v1 backup")`; `blob = b64url(nonce || AES-GCM(K_bk, {"gk","epoch"}, AAD = group))`.
-`token = b64url(HKDF(R, info = "mmcc v1 backup-token"))`, server stores `SHA-256(token)`. The server
+`token = b64url(HKDF(R, salt = empty, info = "mmcc v1 backup-token", 32 bytes))`, server stores `SHA-256(token)`. The server
 additionally encrypts `blob` at rest with its own key from its config file.
 
 ## 10. Client roles and threat notes

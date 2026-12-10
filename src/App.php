@@ -509,7 +509,7 @@ final class App
         }
         $this->db->beginTransaction();
         $this->q('UPDATE pairings SET status = \'approved\', wrapped = ? WHERE id = ?', [json_encode($wrapped), $id]);
-        $this->q('UPDATE devices SET status = \'approved\', approved_by = ?, approval = ? WHERE id = ? AND status = \'pending\'',
+        $this->q('UPDATE devices SET status = \'approved\', approved_by = ?, approval = ?, needs_resync = 1 WHERE id = ? AND status = \'pending\'',
             [$this->device['id'], $approval, $row['new_device_id']]);
         $this->db->commit();
         return ['ok' => true, 'device' => $row['new_device_id']];
@@ -534,10 +534,11 @@ final class App
 
     private function devices(): array
     {
-        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, created, last_seen FROM devices WHERE group_id = ? AND status <> \'pending\' ORDER BY created',
+        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, created, last_seen FROM devices WHERE group_id = ? AND status <> \'pending\' ORDER BY created',
             [$this->device['group_id']])->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
             $r['view_only'] = (int) $r['view_only'] === 1;
+            $r['needs_resync'] = (int) $r['needs_resync'] === 1;
             $r['created'] = (int) $r['created'];
             $r['last_seen'] = $r['last_seen'] === null ? null : (int) $r['last_seen'];
         }

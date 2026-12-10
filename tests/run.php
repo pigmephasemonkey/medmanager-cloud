@@ -172,6 +172,8 @@ pair($a, $v, true, $group);
 
 [$st, $r] = call('GET', '/v1/devices', null, $b);
 check($st === 200 && count($r['devices']) === 3, 'devices list');
+$byId = array_column($r['devices'], 'needs_resync', 'id');
+check($byId[$b->id] === true && $byId[$a->id] === false, 'new devices wait for a snapshot');
 check(call('POST', '/v1/pairing', ['code_hash' => hash('sha256', 'x')], $v)[0] === 403, 'view-only cannot start pairing');
 
 // join rate limit: 5 failures per IP / 10 min

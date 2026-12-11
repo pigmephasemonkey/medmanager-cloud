@@ -275,5 +275,22 @@ check((int) $db->query("SELECT COUNT(*) FROM devices WHERE id = '{$n->id}'")->fe
 // rename
 check(call('PUT', '/v1/devices/self', ['name' => 'bmV3bmFtZQ'], $b)[0] === 200, 'rename');
 
+// ---- operator purge: empties the group's mailbox, keeps the pairing, asks for a fresh full copy
+call('POST', '/v1/packets', null, $a);   // (harmless)
+[$st, $r] = call('GET', '/v1/devices', null, $a);
+$gid = (string) $db->query("SELECT group_id FROM devices WHERE id = '{$a->id}'")->fetchColumn();
+$aResyncBefore = (int) $db->query("SELECT needs_resync FROM devices WHERE id = '{$a->id}'")->fetchColumn() === 1;
+$aSinceBefore = $db->query("SELECT resync_since FROM devices WHERE id = '{$a->id}'")->fetchColumn();
+$devBefore = (int) $db->query("SELECT COUNT(*) FROM devices WHERE group_id = '$gid'")->fetchColumn();
+check(call('POST', '/v1/admin/purge?key=wrong', ['group_prefix' => substr($gid, 0, 8)])[0] === 403, 'purge needs the cron key');
+[$st, $r] = call('POST', '/v1/admin/purge?key=cronsecret', ['group_prefix' => substr($gid, 0, 8), 'resync' => 'joined']);
+check($st === 200 && $r['group'] === $gid, 'purge ' . json_encode($r));
+check((int) $db->query("SELECT COUNT(*) FROM packets WHERE group_id = '$gid'")->fetchColumn() === 0, 'purge empties packets');
+check((int) $db->query("SELECT COUNT(*) FROM devices WHERE group_id = '$gid'")->fetchColumn() === $devBefore, 'purge keeps devices');
+[$st, $r] = call('GET', '/v1/devices', null, $a);
+$rows = array_column($r['devices'], null, 'id');
+check($rows[$b->id]['needs_resync'] === true && is_int($rows[$b->id]['resync_since']), 'joined device waits for a full copy');
+check($rows[$a->id]['needs_resync'] === $aResyncBefore && (string) $rows[$a->id]['resync_since'] === (string) $aSinceBefore, 'creator untouched');
+
 echo ($fails === 0 ? "OK" : "FAILED") . ": $checks checks, $fails failed\n";
 exit($fails === 0 ? 0 : 1);

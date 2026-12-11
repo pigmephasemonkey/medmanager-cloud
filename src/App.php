@@ -79,6 +79,10 @@ final class App
             $this->requireCronKey($q, $headers);
             return $this->cleanup();
         }
+        if ($m === 'POST' && $r === 'admin/purge') {
+            $this->requireCronKey($q, $headers);
+            return $this->adminPurge($this->json($body));
+        }
         if ($m === 'POST' && $r === 'auth/challenge') {
             return $this->authChallenge($this->json($body));
         }
@@ -509,8 +513,8 @@ final class App
         }
         $this->db->beginTransaction();
         $this->q('UPDATE pairings SET status = \'approved\', wrapped = ? WHERE id = ?', [json_encode($wrapped), $id]);
-        $this->q('UPDATE devices SET status = \'approved\', approved_by = ?, approval = ?, needs_resync = 1 WHERE id = ? AND status = \'pending\'',
-            [$this->device['id'], $approval, $row['new_device_id']]);
+        $this->q('UPDATE devices SET status = \'approved\', approved_by = ?, approval = ?, needs_resync = 1, resync_since = ? WHERE id = ? AND status = \'pending\'',
+            [$this->device['id'], $approval, $this->now, $row['new_device_id']]);
         $this->db->commit();
         return ['ok' => true, 'device' => $row['new_device_id']];
     }
@@ -534,13 +538,14 @@ final class App
 
     private function devices(): array
     {
-        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, created, last_seen FROM devices WHERE group_id = ? AND status <> \'pending\' ORDER BY created',
+        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created, last_seen FROM devices WHERE group_id = ? AND status <> \'pending\' ORDER BY created',
             [$this->device['group_id']])->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
             $r['view_only'] = (int) $r['view_only'] === 1;
             $r['needs_resync'] = (int) $r['needs_resync'] === 1;
             $r['created'] = (int) $r['created'];
             $r['last_seen'] = $r['last_seen'] === null ? null : (int) $r['last_seen'];
+            $r['resync_since'] = $r['resync_since'] === null ? null : (int) $r['resync_since'];
         }
         return ['devices' => $rows, 'self' => $this->device['id']];
     }
@@ -802,7 +807,7 @@ final class App
         $old = $this->q('SELECT pid FROM packets WHERE expires < ?', [$this->now])->fetchAll(PDO::FETCH_COLUMN);
         foreach (array_chunk($old, 500) as $chunk) {
             $inq = implode(',', array_fill(0, count($chunk), '?'));
-            $this->q("UPDATE devices SET needs_resync = 1 WHERE id IN (SELECT device_id FROM deliveries WHERE acked IS NULL AND pid IN ($inq))", $chunk);
+            $this->q("UPDATE devices SET needs_resync = 1, resync_since = {$this->now} WHERE id IN (SELECT device_id FROM deliveries WHERE acked IS NULL AND pid IN ($inq))", $chunk);
             $this->q("DELETE FROM deliveries WHERE pid IN ($inq)", $chunk);
             $this->q("DELETE FROM packets WHERE pid IN ($inq)", $chunk);
         }
@@ -811,6 +816,35 @@ final class App
     }
 
     /** Apply migrations/NNN_*.sql not yet applied (tracked in schema_migrations). */
+    /**
+     * Operator tool (cron key): empties one group's mailbox (packets and deliveries) and keeps the pairing
+     * (group, devices, keys, approvals). "resync": "joined" (devices that were added to the group),
+     * "all" or "none" marks who waits for a fresh full copy; senders see resync_since and resend.
+     */
+    private function adminPurge(array $in): array
+    {
+        $prefix = $this->str($in, 'group_prefix', '/^[0-9a-f]{6,32}+$/D');
+        $groups = $this->q('SELECT id FROM sync_groups WHERE id LIKE ?', [$prefix . '%'])->fetchAll(PDO::FETCH_COLUMN);
+        if (count($groups) !== 1) {
+            throw new HttpError(404, 'no_group', count($groups) . ' groups match');
+        }
+        $gid = $groups[0];
+        $resync = (string) ($in['resync'] ?? 'none');
+        $pids = $this->q('SELECT pid FROM packets WHERE group_id = ?', [$gid])->fetchAll(PDO::FETCH_COLUMN);
+        foreach (array_chunk($pids, 500) as $chunk) {
+            $inq = implode(',', array_fill(0, count($chunk), '?'));
+            $this->q("DELETE FROM deliveries WHERE pid IN ($inq)", $chunk);
+            $this->q("DELETE FROM packets WHERE pid IN ($inq)", $chunk);
+        }
+        if ($resync === 'joined') {
+            $this->q('UPDATE devices SET needs_resync = 1, resync_since = ? WHERE group_id = ? AND status = \'approved\' AND approved_by IS NOT NULL', [$this->now, $gid]);
+        } elseif ($resync === 'all') {
+            $this->q('UPDATE devices SET needs_resync = 1, resync_since = ? WHERE group_id = ? AND status = \'approved\'', [$this->now, $gid]);
+        }
+        $devices = $this->q('SELECT id, status, approved_by IS NOT NULL AS joined, needs_resync, resync_since, last_seen FROM devices WHERE group_id = ? ORDER BY created', [$gid])->fetchAll(PDO::FETCH_ASSOC);
+        return ['group' => $gid, 'packets_deleted' => count($pids), 'devices' => $devices];
+    }
+
     public static function migrate(PDO $db, string $dir): void
     {
         $db->exec('CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(100) NOT NULL PRIMARY KEY, applied BIGINT NOT NULL)');

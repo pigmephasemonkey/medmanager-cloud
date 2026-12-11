@@ -288,6 +288,8 @@ CREATE TABLE sync_picture_sent (id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KE
    `GET /v1/devices` sends it a full `snapshot` (all parts, `to` = that device) once per epoch, then its
    thumbnails. The new device applies every part and calls `POST /v1/devices/self/resynced`. A device told
    `"resync":true` by `GET /v1/packets` (packets expired) has the same flag and gets a snapshot the same way.
+   The server stamps `resync_since` (ms) whenever it sets the flag. A sender skips a device it sent a
+   snapshot to in the last hour, unless `resync_since` is later than that send.
 
 Rekey (after a revoke): a non-view-only device makes a new `GK`, calls `POST /v1/groups/epoch`, and
 sends one `rekey` packet per remaining device (`to` = that device). Its `c` is sealed with
@@ -322,9 +324,10 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
-| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","needs_resync","created","last_seen"}],"self"}` |
+| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","needs_resync","resync_since","created","last_seen"}],"self"}` |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
+| `POST /v1/admin/purge` | cron key | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
 | `POST /v1/packets` | token | Upload one envelope (max 5 MB). Send it with `Content-Type: application/octet-stream`: the host's firewall answers 413 to an `application/json` body over 1 MB |
 | `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
 | `POST /v1/packets/ack` | token | `{"pids":[...]}` |

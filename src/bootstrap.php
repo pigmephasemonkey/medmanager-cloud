@@ -60,9 +60,20 @@ function serve(): void
             $headers['authorization'] = (string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
         }
         $body = (string) file_get_contents('php://input', false, null, 0, 6 * 1024 * 1024);
-        $app = new App($db, $c);
-        [$status, $out] = $app->handle($_SERVER['REQUEST_METHOD'] ?? 'GET', $_SERVER['REQUEST_URI'] ?? '/', $body, $headers,
-            (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+        $now = null;
+        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        // 'test_mode' => true (only in the config tests/api/run-php.sh writes) lets the shared API tests set
+        // the clock and the caller's IP. Never set it on a live server: it would let anyone dodge the rate limits.
+        if (($c['test_mode'] ?? false) === true) {
+            if (preg_match('/^\d{1,16}$/D', $headers['x-mmcc-test-now'] ?? '')) {
+                $now = (int) $headers['x-mmcc-test-now'];
+            }
+            if (($headers['x-mmcc-test-ip'] ?? '') !== '') {
+                $ip = $headers['x-mmcc-test-ip'];
+            }
+        }
+        $app = new App($db, $c, $now);
+        [$status, $out] = $app->handle($_SERVER['REQUEST_METHOD'] ?? 'GET', $_SERVER['REQUEST_URI'] ?? '/', $body, $headers, $ip);
     } catch (\Throwable $e) {
         error_log('mmcc: ' . get_class($e) . ': ' . $e->getMessage());
         [$status, $out] = [500, ['error' => 'server_error', 'message' => 'internal error']];

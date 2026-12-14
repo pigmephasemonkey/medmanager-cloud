@@ -16,6 +16,18 @@ test suite checks both:
 Pick one. Devices paired on one server don't carry over to another: to move, point the app at
 the new server and pair the devices again.
 
+## Known servers
+
+[`servers/servers.json`](servers/servers.json) lists the known servers, and
+[`servers/servers.md`](servers/servers.md) is the same list for people. The apps load the JSON in
+Cloud Connect (Load the list of servers) from the `server-list` release
+(<https://github.com/pigmephasemonkey/medmanager-cloud/releases/download/server-list/servers.json>),
+or from this repository's `main` branch if the release can't be reached. A typed address always works.
+
+To add or change a server, edit `servers/servers.json`, run `node servers/build.mjs --write` (it checks
+the list with the same rules the apps use and writes `servers.md`) and `node tests/servers.mjs`. On
+`main`, the Server list workflow uploads both files to the `server-list` release.
+
 ## Layout
 
 - `src/App.php`: the whole API (§7 of the protocol), `src/bootstrap.php`: config, DB, HTTP glue.
@@ -26,6 +38,7 @@ the new server and pair the devices again.
   `schema.ts` holds its tables, `index.ts` is the HTTP and Cron Trigger glue.
 - `workers/wrangler.jsonc`: Workers config (D1 database, R2 bucket, hourly Cron Trigger).
 - `tests/run.php`: PHP unit-level API tests against a real MariaDB database.
+- `servers/`: the list of known servers (see above), `tests/servers.mjs` checks it.
 - `tests/api/`: the shared HTTP test suite (`suite.mjs`) with a runner for each version, and
   `smoke.mjs`, a read-only check of a deployed server.
 

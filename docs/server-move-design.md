@@ -453,6 +453,6 @@ The device-relayed form gives the same "both agreed or nothing changed" guarante
 Giving every device a new key as part of every move was also considered, so that a clash could never reach
 the new server. Every device would then have to be online and make its new key before the order is signed,
 because the order and both servers check each device's key. One e-reader left in a drawer would hold up the
-move, and the old server would stay frozen while it waited. Re-keying only a clashing device keeps the move
+move until it came online. Re-keying only a clashing device keeps the move
 working while other devices are offline. A clash is already practically impossible once both clients make a
 new key for every group they join, so the extra cost would buy almost nothing.

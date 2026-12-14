@@ -1,0 +1,33 @@
+# Keeps the "server-list" release's servers.json and servers.md in step with servers/ on main.
+# It only updates a release that already exists: creating the release is a person's choice.
+name: Server list
+on:
+  push:
+    branches: [main]
+    paths: ["servers/**", "tests/servers.mjs"]
+  pull_request:
+    paths: ["servers/**", "tests/servers.mjs"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check servers.json and servers.md
+        run: node tests/servers.mjs
+      - name: Upload to the server-list release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view server-list --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload server-list servers/servers.json servers/servers.md --clobber --repo "$GITHUB_REPOSITORY"
+            echo "Uploaded servers.json and servers.md to the server-list release."
+          else
+            echo "::notice::There is no server-list release yet, so nothing was uploaded."
+          fi

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "updated": "2026-12-14",
+  "servers": [
+    {
+      "name": "MedManager (stealthit.ca)",
+      "url": "https://medmanager.stealthit.ca",
+      "type": "php",
+      "operator": "MedManager project",
+      "default": true,
+      "notes": "The PHP version, on shared cPanel hosting."
+    },
+    {
+      "name": "MedManager on Cloudflare",
+      "url": "https://medmanager-cloud.jbrowatzke.workers.dev",
+      "type": "workers",
+      "operator": "MedManager project",
+      "notes": "The Cloudflare Workers version."
+    }
+  ]
+}

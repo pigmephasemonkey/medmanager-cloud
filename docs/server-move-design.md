@@ -60,15 +60,16 @@ Signed JSON always travels as an exact string, like `p` in §7.2, so every party
  "kdf":{"alg":"pbkdf2-sha256","iter":600000,"salt":"<b64u>"},
  "from":{"url":"https://medmanager.stealthit.ca","sign_pub":"<server SPKI>"},
  "to":{"url":"https://medmanager-cloud.jbrowatzke.workers.dev","sign_pub":"<server SPKI>"},
- "devices":[{"id","sign_pub","dh_pub","name","status":"approved"|"revoked","view_only",
-             "approved_by","approval","created"}],
+ "devices":[{"id","sign_pub","dh_pub","name","status":"approved"|"revoked"|"rotated","view_only",
+             "approved_by","approval","replaced_by","created"}],
  "by":"<initiating device id>","created":1797300000000,"expires":1797300900000,
  "nonce":"<16 random bytes>"}
 ```
 
-- `devices`: every **approved and revoked** device of the group, in `created` order, exactly as the old
-  server lists them (pending devices are left out). Revoked rows travel so their ids can't rejoin and the
-  approval chain stays checkable.
+- `devices`: every **approved, revoked and rotated** device of the group, in `created` order, exactly as
+  the old server lists them (pending devices are left out). Revoked and rotated rows travel so their ids
+  can't rejoin and the approval chain stays checkable. `rotated` and `replaced_by` come from key rotation
+  (§5.5).
 - `expires` ≤ `created` + 15 minutes. It bounds both prepares and the old server's commit.
 - Order hash `H = hex(SHA-256(UTF-8 bytes of the order string))`.
 
@@ -118,7 +119,9 @@ at-rest layer; the new server re-encrypts it with its `SERVER_KEY`.
 ## 5. Server endpoints and state machine (both PHP and Workers)
 
 New migration `003_move.sql`: `sync_groups.state` (`active` default, `moving_out`, `moved`, `importing`,
-`abandoned`) and a table `moves (order_hash PK, group_id, role 'out'|'in', order_text, order_sig, gkp, pwp,
+`abandoned`); `devices.replaced_by` and `devices.rotate_request` with a new status `rotated` (§5.5); a table
+`retired_devices (group_id, id, sign_pub, dh_pub, name, status, view_only, approved_by, approval,
+replaced_by, created; PK group_id + id)` (§5.4); and a table `moves (order_hash PK, group_id, role 'out'|'in', order_text, order_sig, gkp, pwp,
 state, expires, receipt_prepared, receipt_final, peer_receipt, resync, backup_enc, created, updated)`.
 Every endpoint is keyed by `H`, so a repeat of the same call returns the same stored answer (idempotent).
 
@@ -126,12 +129,12 @@ Every endpoint is keyed by `H`, so a repeat of the same call returns the same st
 
 `POST /v1/move/prepare-out` (token, writer) body: the wire form.
 Checks: `by` = the token's device; `group`, `epoch`, `kdf` equal the stored ones; `from.url` = own
-`public_url` and `from.sign_pub` = own key; `devices` equals its own approved + revoked rows field by field;
+`public_url` and `from.sign_pub` = own key; `devices` equals its own approved, revoked and rotated rows field by field;
 `s` verifies with `by`'s stored key; `now < expires`; group is `active` and has no other move in flight
 (`409 move_in_progress` with the other `H`).
 Effect: group → `moving_out`; open pairings cancelled and pending devices removed. Returns `prepared-out`.
 
-While `moving_out`: packet **uploads**, pairing, approve, revoke, epoch change and backup changes answer
+While `moving_out`: packet **uploads**, pairing, approve, revoke, key rotation, epoch change and backup changes answer
 `409 group_moving`. Fetch and ack keep working, so devices can drain their mailbox.
 
 `POST /v1/move/commit-out` (token, writer) body `{"order":"<H>","peer":<prepared-in receipt>}`.
@@ -169,7 +172,8 @@ Checks: `to.url` = own `public_url`, `to.sign_pub` = own key; `now < expires`; `
 not-view-only device in `devices` and `s` verifies with its `sign_pub`; every device id = first 16 bytes of
 SHA-256 of its `sign_pub`; **approval chain**: exactly one device with `approved_by` null (the creator),
 every other approval verifies under its approver's `sign_pub` from the list, and the approver is in the
-list; the group id is unknown here, or belongs only to an earlier `importing` or `abandoned` attempt of
+list and is either a writer or the device's own predecessor (a `rotated` row whose `replaced_by` is this
+device, with the same view-only flag, §5.5); the group id is unknown here, or belongs only to an earlier `importing` or `abandoned` attempt of
 this same group (`409 group_exists` otherwise); device ids already on this server follow §5.4.
 Effect: insert the group (`state = importing`, same id, epoch, kdf) and the devices (same status,
 view-only, approval, encrypted name). Returns `prepared-in`. Nothing about the group is usable yet: tokens
@@ -205,12 +209,18 @@ in-between state (old `moved`, new `importing`) is finished by whichever device 
 
 ### 5.4 Device ids already on the new server
 
-Rule (Jay, 2026-12-14): a device id that already exists on the new server is accepted only when it belongs
-to the same pairing. Any other clash stops the move with a clear error.
+Rules (Jay, 2026-12-14): a device id that already exists on the new server is reused when it belongs to the
+same pairing. Any other clash is fixed by giving that device a new key and trying the move again, instead of
+stopping the move.
 
-A device id is derived from the device's signing key, so the same id means the same key. The new server
-never sees the password, so it checks "same pairing" with what it can see. It accepts the existing row only
-when all of these hold:
+A move itself does not change any device's key: every device signs in to the new server with the key it
+already has, which is what lets devices that are offline during the move follow it later (§6.3). So the
+signed device list is the group's current list, and a clash comes from an id that already exists on the new
+server. Only a clashing device gets a new key, and only that changes the list.
+
+**Same pairing.** A device id is derived from the device's signing key, so the same id means the same key.
+The new server never sees the password, so it checks "same pairing" with what it can see. It accepts the
+existing row only when all of these hold:
 
 - the row is in the same group id as the order;
 - that group's stored `kdf` (a random salt and the iteration count, fixed when the group was made) equals
@@ -222,18 +232,78 @@ when all of these hold:
 Then the leftover rows are replaced by the new import. The password itself is proven by `pwp`, which every
 app device checks before it switches (§6.3).
 
-Any other clash, such as the id being in another group or in a live copy of this group, answers
-`409 device_exists` with the device id and the reason, and nothing is imported. The app shows: "<device name>
-is already in another sync group on <new server>. Leave that group on that device, then try the move again."
+**Revoked and rotated rows.** These devices can't sign in any more; their rows travel only so approval chains
+stay checkable. When such an id is already taken on the new server, the new server keeps the row in
+`retired_devices` for this group instead, and `GET /v1/devices` lists it with the group's other rows. This is
+not a clash and needs nothing from any device.
 
-When a clash can happen, from the code: the Windows/Android app makes new device keys every time it creates
-or joins a group (`DeviceKeys.New()` in `CreateGroup` and `Join`). Two Android user profiles keep separate
-app data, so they always have different keys and ids, even on the same phone, and can't clash. The KOReader
-plugin keeps one device key for good (`Cloud:device()`; leaving a group doesn't clear it), so an e-reader
-that once joined a group on the new server and left it (its row stays as revoked) is the realistic clash.
+**Approved rows (the re-key path).** `prepare-in` answers `409 device_exists` with
+`{"clashes":[{"id","reason"}]}` and imports nothing. The new server is always prepared first, so the old
+server is not frozen at this point and nothing has to be undone. Then:
 
-Suggestion, not part of this design: have the KOReader plugin make a new device key when it joins a group, as
-the app already does. A clash could then only come from an earlier attempt of the same move.
+1. For each clashing device, the initiating device sends a signed rotate request to the old server (§5.5).
+   If the initiator is itself in the list, it rotates its own key straight away.
+2. Each clashing device rotates on its next sign-in to the old server (every device signs in at least
+   hourly while it syncs).
+3. The initiator watches the old server's device list. When every clashing id shows as `rotated` with a
+   `replaced_by`, it builds a **new order** from the current list, signs it and makes new proofs, and sends
+   `prepare-in` again.
+
+The order has to be signed again: its device list now has new rows and the old rows changed to `rotated`, so
+the old order's signature, hash and proofs no longer match what the old server holds (`prepare-out` compares
+the list field by field). The new order gets a new nonce, `created` and `expires`, so the 15-minute window
+starts again from the retry. The password is not asked again within the same move attempt: the app checked
+it at the start and holds `PK`, so it can make `pwp` for the new hash.
+
+The re-keyed device stays approved without a new pairing code: its new key is approved by its own old key,
+in the normal approval format, with the same view-only flag (§5.5). Servers and clients accept that link in
+the approval chain (§5.2, §6.4). Nobody new learns the group key, so there is no new key epoch.
+
+Limits:
+
+- each device rotates at most once per move attempt;
+- `prepare-in` is tried at most 3 times per move attempt;
+- if the new server reports a clash for a key that was just made, the move stops with an error. A fresh
+  random key can't realistically clash, so this points to a faulty or hostile server, and the app says so;
+- while the app waits for a device that is offline, nothing is frozen. The move dialog shows "Waiting for
+  <device name> to come online" with three choices: keep waiting (the request stays valid for 7 days), revoke
+  that device and continue, or cancel the move.
+
+How likely a clash is now: both clients make a new random key for every group they create or join
+(decision 4 in §9), so a clash would need two random 128-bit ids to collide, which doesn't happen in
+practice. Today's KOReader plugin keeps one device key for good (`Cloud:device()`; leaving a group doesn't
+clear it), so the realistic case is an e-reader with a key made before that change, which joined a group on
+the new server earlier. The re-key path covers that case.
+
+### 5.5 Changing a device's key (rotation)
+
+A general device operation on both servers, used by the re-key path above.
+
+`POST /v1/devices/{id}/rotate-request` (token, writer) `{"created":<ms>,"s":"<sig by the writer over
+\"mmcc v1 rotate-request\n\" + group + \"\n\" + id + \"\n\" + created>"}`. The server stores it on the
+device's row (`rotate_request`, with the writer's id) and returns it to that device as `"rotate":{...}` in its
+next `POST /v1/auth/token` answer and in the `self` entry of `GET /v1/devices`. This is the server's message
+to the device. The device acts on it only if the writer is a writer in **its own cached device list**, the
+signature verifies, and `created` is less than 7 days old; otherwise it ignores it.
+
+`POST /v1/devices/rotate` (token of the old key) `{"sign_pub","dh_pub","name","approval","proof"}`:
+
+- `approval`: signed by the **old** key over the normal approval text, `"mmcc v1 approve\n" + group +
+  "\n" + new id + "\n" + view_only`, with the device's current view-only flag;
+- `proof`: signed by the **new** key over `"mmcc v1 rotate\n" + group + "\n" + old id + "\n" + new id`,
+  so the server knows the caller holds the new key;
+- `name`: the device's encrypted name, unchanged.
+
+Checks: the new id is free (otherwise `409 device_exists`, and the device makes another key); the view-only
+flag is unchanged; the group is `active`. Effect, in one transaction: insert the new row as approved with
+`approved_by` = old id and `needs_resync` copied; set the old row to `rotated` with `replaced_by` = new id;
+move the old id's undelivered deliveries to the new id; delete the old id's tokens, challenges and
+`rotate_request`; cancel pairings the old id was approving. A repeat with the same new key returns the same
+answer. The device keeps the group key, signs in with its new key and deletes the old private key.
+
+Other devices learn the new key on their next `GET /v1/devices` round and accept it through the approval
+chain rule. Packets the old key sent before the rotation stay valid; a `rotated` device's later packets
+don't exist, since it can no longer sign in.
 
 ## 6. Device side
 
@@ -248,7 +318,8 @@ New "Move to another server" in the Cloud Connect page.
    The device list it signs is the one it just read, compared with its own cached list (§6.4): any device
    it doesn't recognise stops the move with a warning.
 4. `prepare-in` on new, then `prepare-out` on old. New goes first so a refusal from the new server (id
-   clash, rate limit, bot check page) never freezes the old one.
+   clash, rate limit, bot check page) never freezes the old one. An id clash starts the re-key path (§5.4):
+   the app waits for the clashing devices to rotate, then repeats steps 3 and 4 with a new order.
 5. Drain: one normal fetch round on the old server, so this device has everything addressed to it.
 6. `commit-out` on old with new's receipt, then `activate-in` on new with old's receipt.
 7. Switch `Server` to the new address, pin `to.sign_pub`, log in on the new server, run a normal sync round.
@@ -291,7 +362,12 @@ can still re-pair by hand.
   `peers`, updated each round. Today it trusts `GET /v1/devices` every time.
 - Both clients check approval chains on the device list (§5.2 rule), on every round. This is cheap, closes
   an existing gap, and is what makes "add a rogue device during a move" detectable.
-- Identity fields: `PendingMove` (order, proofs, receipts, step), `ServerSignPub`.
+- Both clients accept a rotated device's new key when its approval is signed by its own predecessor with
+  the same view-only flag (§5.5), and act on a valid rotate request from the server (verify, make keys,
+  call `rotate`, sign in with the new key).
+- The KOReader plugin makes a new device key for every group it joins and drops it when it leaves, as the
+  app already does (decision 4 in §9).
+- Identity fields: `PendingMove` (order, proofs, receipts, step, clashing ids, try count), `ServerSignPub`.
 
 ### 6.5 Recovery backup
 
@@ -303,7 +379,8 @@ so in practice this carries nothing until that screen exists.
 
 | Where it stops | State left | What happens |
 | --- | --- | --- |
-| `prepare-in` refused | Nothing changed | Device shows the reason (id clash, bot check, rate limit) |
+| `prepare-in` refused for an id clash | Nothing changed, nothing frozen | Clashing devices rotate their keys, then the app signs a new order and tries again, up to 3 tries (§5.4). If a device stays offline, the move waits; the user can revoke it or cancel |
+| `prepare-in` refused for another reason | Nothing changed | Device shows the reason (bot check, rate limit) |
 | `prepare-out` refused or never sent | New `importing` | Device calls `abandon-in`; otherwise cron abandons it after 30 days |
 | Crash after both prepares | Old frozen, new `importing` | Device resumes from `PendingMove`. If it doesn't come back before `expires`, old unfreezes by itself and new is abandoned later. Freeze lasts at most 15 minutes |
 | `commit-out` lost in transit | Old may or may not be `moved` | Device repeats `commit-out` with the same `H`; the stored receipt comes back if it already committed |
@@ -322,6 +399,7 @@ Replays and repeats are harmless because every endpoint is keyed by `H` and retu
 | A rogue device is added during the move | Old checks the order's device list equals its own; new checks every approval chain; followers compare the new server's list with the signed order and with their cache |
 | Replay of an order or receipt | Each order has a nonce, a 15-minute expiry and the current epoch; receipts sign `H` and name their server; `from`/`to` URLs and keys bind the order to two servers, so it can't be replayed to a third |
 | Stolen unlocked writer device | It can already revoke and rekey today. The move additionally needs the password typed, and every other device asks its user before switching. Revoke the stolen device afterwards on the new server (this rekeys) |
+| A server invents clashes or rotate requests | A rotate request counts only when signed by a writer in the device's own cached list. Each device rotates at most once per move attempt, and a clash on a fresh key stops the move. The new key is approved by the same device's old key with the same view-only flag, so a rotation can't add a device or raise its rights; the worst case is extra key changes |
 | Split brain (both servers live) | Commit order in §5.3: old decides first, new only follows old's signed decision; abandoned and activated are exclusive |
 | Theft of a server's `MOVE_KEY` | Lets someone forge that server's receipts, but an order still needs a device signature and `GK`. Rotate the key between moves |
 | Someone reading a move record | `move/lookup` needs a signature from a device in the order; the record holds only public keys, encrypted names, proofs and receipts |
@@ -333,8 +411,9 @@ encrypted names), nothing more.
 
 ## 9. Decisions
 
-1. **Device id already on the new server**: decided by Jay on 2026-12-14. Accepted only for the same pairing,
-   otherwise the move stops with an error (§5.4).
+1. **Device id already on the new server**: decided by Jay on 2026-12-14. Reused for the same pairing. Any
+   other clash: the server tells that device to make a new key, and the move is tried again with a newly
+   signed order, within the limits in §5.4.
 2. **What the old server keeps**: decided by Jay on 2026-12-14. Only the move record, for 180 days; every
    other record of the group is dropped when the move commits (§5.1).
 3. **Freeze window**: decided by Jay on 2026-12-14, 15 minutes. The freeze is the time between the old
@@ -343,28 +422,37 @@ encrypted names), nothing more.
    takes seconds; 15 minutes is the most it can last if the device stops part way. The old server checks the
    expiry on every request, so the limit holds even though cleanup runs only hourly (Cron Trigger on Workers,
    `bin/cron.php` on cPanel).
+4. **KOReader device keys**: decided by Jay on 2026-12-14. The plugin makes a new device key for every
+   group it joins, as the app already does, so clashes become practically impossible (§5.4).
 
 ## 10. Size estimate (my estimate, not measured)
 
 | Part | Work | Rough size |
 | --- | --- | --- |
-| PHP server | migration 003, 8 endpoints, `GET /v1/server`, freeze/410 checks in existing endpoints, signing, cron | ~400 lines |
-| Workers server | the same in TypeScript, D1 schema, R2 cleanup, DER signing | ~450 lines |
-| Shared API suite | a two-server harness (PHP→PHP, Workers→Workers, PHP→Workers) and about 60 new checks | ~450 lines |
+| PHP server | migration 003, 10 endpoints (8 move, 2 key rotation), `GET /v1/server`, freeze/410 checks in existing endpoints, retired rows, signing, cron | ~480 lines |
+| Workers server | the same in TypeScript, D1 schema, R2 cleanup, DER signing | ~540 lines |
+| Shared API suite | a two-server harness (PHP→PHP, Workers→Workers, PHP→Workers) and about 75 new checks, including a forced clash | ~530 lines |
 | PROTOCOL.md §11 | this document, tightened | — |
-| App (C#) | client calls, order and proofs, resumable initiator, follower checks, device cache and approval chain check, Cloud Connect UI (move dialog, progress, "group moved" prompt), tests | ~1,200 lines with tests |
-| KOReader plugin | follower path only (410, checks, prompt, switch), approval chain check, the 409 message, tests | ~350 lines with tests |
+| App (C#) | client calls, order and proofs, resumable initiator, follower checks, device cache and approval chain check, re-key and retry, key rotation on request, Cloud Connect UI (move dialog, progress, waiting for a device, "group moved" prompt), tests | ~1,350 lines with tests |
+| KOReader plugin | follower path (410, checks, prompt, switch), new key per group, key rotation on request, approval chain check, tests | ~450 lines with tests |
 
-About 2,800 lines in total, with the app being the largest part. The server side is roughly a third of the
+About 3,350 lines in total, with the app being the largest part. The server side is roughly a third of the
 work and can be built and tested on its own first, since nothing calls the new endpoints until the app does.
 
 Related: the app's fix for the host's bot check page (branch `claude/cloud-connect-host-check`, not merged)
 matters here too. A move from medmanager.stealthit.ca needs the device to reach that host, so the bot check
 has to let the app through first.
 
-## 11. Alternative not chosen
+## 11. Alternatives not chosen
 
 Direct server-to-server calls (old pushes the group to new and both confirm) were considered. They need
 each server to reach the other, which fails when either host puts a bot check or firewall in front of
 machine traffic, and they need servers to authenticate each other with a shared secret set up beforehand.
 The device-relayed form gives the same "both agreed or nothing changed" guarantee without that.
+
+Giving every device a new key as part of every move was also considered, so that a clash could never reach
+the new server. Every device would then have to be online and make its new key before the order is signed,
+because the order and both servers check each device's key. One e-reader left in a drawer would hold up the
+move, and the old server would stay frozen while it waited. Re-keying only a clashing device keeps the move
+working while other devices are offline. A clash is already practically impossible once both clients make a
+new key for every group they join, so the extra cost would buy almost nothing.

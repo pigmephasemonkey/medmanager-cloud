@@ -9,15 +9,20 @@ use Throwable;
 /** Error that maps to an HTTP status and a JSON error body. */
 final class HttpError extends \Exception
 {
-    public function __construct(public int $status, public string $err, string $message = '')
+    /** @param array $extra more fields for the JSON error body (move: "clashes") */
+    public function __construct(public int $status, public string $err, string $message = '', public array $extra = [])
     {
         parent::__construct($message !== "" ? $message : $err);
     }
 }
 
+require_once __DIR__ . '/Move.php';
+
 /** Cloud Connect blind relay. See PROTOCOL.md. */
 final class App
 {
+    use Move;
+
     public const VERSION = '1.0.0';
     private const DAY = 86400000;
     private const RETENTION_MS = 60 * self::DAY;
@@ -62,7 +67,7 @@ final class App
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();
             }
-            return [$e->status, ['error' => $e->err, 'message' => $e->getMessage()]];
+            return [$e->status, ['error' => $e->err, 'message' => $e->getMessage()] + $e->extra];
         }
     }
 
@@ -101,6 +106,27 @@ final class App
         if ($m === 'POST' && $r === 'backup/fetch') {
             return $this->backupFetch($this->json($body));
         }
+        if ($m === 'GET' && $r === 'server') {
+            return $this->serverInfo();
+        }
+        if ($m === 'POST' && $r === 'move/prepare-in') {
+            return $this->movePrepareIn($this->json($body));
+        }
+        if ($m === 'POST' && $r === 'move/activate-in') {
+            return $this->moveActivateIn($this->json($body));
+        }
+        if ($m === 'POST' && $r === 'move/abandon-in') {
+            return $this->moveAbandonIn($this->json($body));
+        }
+        if ($m === 'POST' && $r === 'move/revert-out') {
+            return $this->moveRevertOut($this->signed($path, $body));
+        }
+        if ($m === 'POST' && $r === 'move/lookup') {
+            return $this->moveLookup($this->signed($path, $body));
+        }
+        if ($m === 'POST' && $r === 'move/commit-out' && ($repeat = $this->moveCommitRepeat($this->json($body))) !== null) {
+            return $repeat;
+        }
 
         $this->authenticate($headers);
 
@@ -137,6 +163,16 @@ final class App
                 return $this->backupPut($this->json($body));
             case $m === 'DELETE' && $r === 'backup':
                 return $this->backupDelete();
+            case $m === 'POST' && $r === 'move/prepare-out':
+                return $this->movePrepareOut($this->json($body));
+            case $m === 'POST' && $r === 'move/commit-out':
+                return $this->moveCommitOut($this->json($body));
+            case $m === 'POST' && $r === 'move/abort-out':
+                return $this->moveAbortOut($this->json($body));
+            case $m === 'POST' && preg_match('#^devices/([0-9a-f]{32})/rotate-request$#', $r, $mm) === 1:
+                return $this->rotateRequest($mm[1], $this->json($body));
+            case $m === 'POST' && $r === 'devices/rotate':
+                return $this->rotate($this->json($body));
         }
         throw new HttpError(404, 'not_found');
     }
@@ -286,11 +322,15 @@ final class App
             throw new HttpError(401, 'no_token');
         }
         $row = $this->one(
-            'SELECT d.* FROM tokens t JOIN devices d ON d.id = t.device_id WHERE t.token_hash = ? AND t.expires > ?',
+            'SELECT d.*, g.state AS group_state FROM tokens t JOIN devices d ON d.id = t.device_id JOIN sync_groups g ON g.id = d.group_id
+             WHERE t.token_hash = ? AND t.expires > ?',
             [hash('sha256', $m[1]), $this->now]
         );
-        if ($row === null || $row['status'] !== 'approved') {
+        if ($row === null || $row['status'] !== 'approved' || !in_array($row['group_state'], ['active', 'moving_out'], true)) {
             throw new HttpError(401, 'bad_token');
+        }
+        if ($row['group_state'] === 'moving_out' && $this->liveMoveOut($row['group_id']) === null) {
+            $row['group_state'] = 'active'; // the freeze ran out: the move counts as aborted
         }
         $this->device = $row;
         if ($row['last_seen'] === null || $this->now - (int) $row['last_seen'] > 60000) {
@@ -325,8 +365,11 @@ final class App
     {
         $dev = $this->str($in, 'device', self::HEX32);
         $this->rateLimit('chal:' . $dev, 30, 60000);
-        $row = $this->one('SELECT status FROM devices WHERE id = ?', [$dev]);
-        if ($row === null || $row['status'] !== 'approved') {
+        $row = $this->one('SELECT d.status, g.state FROM devices d LEFT JOIN sync_groups g ON g.id = d.group_id WHERE d.id = ?', [$dev]);
+        if ($row === null && $this->deviceMovedAway($dev)) {
+            throw new HttpError(410, 'group_moved');
+        }
+        if ($row === null || $row['status'] !== 'approved' || !in_array($row['state'], ['active', 'moving_out'], true)) {
             throw new HttpError(403, 'not_approved');
         }
         $c = self::b64u(random_bytes(32));
@@ -344,8 +387,8 @@ final class App
         if ($row === null || (int) $row['expires'] < $this->now) {
             throw new HttpError(401, 'bad_challenge');
         }
-        $d = $this->one('SELECT * FROM devices WHERE id = ?', [$dev]);
-        if ($d === null || $d['status'] !== 'approved') {
+        $d = $this->one('SELECT d.*, g.state AS group_state FROM devices d LEFT JOIN sync_groups g ON g.id = d.group_id WHERE d.id = ?', [$dev]);
+        if ($d === null || $d['status'] !== 'approved' || !in_array($d['group_state'], ['active', 'moving_out'], true)) {
             throw new HttpError(403, 'not_approved');
         }
         if (!self::verify($d['sign_pub'], "mmcc v1 auth\n" . $c . "\n" . $dev, $sig)) {
@@ -354,7 +397,11 @@ final class App
         $token = self::b64u(random_bytes(32));
         $exp = $this->now + 3600000;
         $this->q('INSERT INTO tokens (token_hash, device_id, expires) VALUES (?, ?, ?)', [hash('sha256', $token), $dev, $exp]);
-        return ['token' => $token, 'expires' => $exp];
+        $out = ['token' => $token, 'expires' => $exp];
+        if ($d['rotate_request'] !== null) {
+            $out['rotate'] = json_decode($d['rotate_request'], true);
+        }
+        return $out;
     }
 
     // ---------------------------------------------------------------- groups
@@ -396,6 +443,7 @@ final class App
     private function groupEpoch(array $in): array
     {
         $this->requireWriter();
+        $this->requireNotMoving();
         $epoch = $this->int($in, 'epoch', 2);
         $st = $this->q('UPDATE sync_groups SET epoch = ? WHERE id = ? AND epoch = ?', [$epoch, $this->device['group_id'], $epoch - 1]);
         if ($st->rowCount() !== 1) {
@@ -409,6 +457,7 @@ final class App
     private function pairingStart(array $in): array
     {
         $this->requireWriter();
+        $this->requireNotMoving();
         $codeHash = $this->str($in, 'code_hash', self::HEX64);
         $viewOnly = !empty($in['view_only']) ? 1 : 0;
         $id = bin2hex(random_bytes(16));
@@ -494,6 +543,7 @@ final class App
     private function pairingApprove(string $id, array $in): array
     {
         $this->requireWriter();
+        $this->requireNotMoving();
         $row = $this->one('SELECT * FROM pairings WHERE id = ? AND group_id = ?', [$id, $this->device['group_id']]);
         if ($row === null || $row['status'] !== 'joined' || (int) $row['expires'] <= $this->now) {
             throw new HttpError(409, 'not_joinable');
@@ -538,9 +588,18 @@ final class App
 
     private function devices(): array
     {
-        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created, last_seen FROM devices WHERE group_id = ? AND status <> \'pending\' ORDER BY created',
-            [$this->device['group_id']])->fetchAll(PDO::FETCH_ASSOC);
+        $gid = $this->device['group_id'];
+        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, rotate_request
+                          FROM devices WHERE group_id = ? AND status <> \'pending\'
+                          UNION ALL
+                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL
+                          FROM retired_devices WHERE group_id = ? ORDER BY created, id',
+            [$gid, $gid])->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
+            if ($r['id'] === $this->device['id'] && $r['rotate_request'] !== null) {
+                $r['rotate'] = json_decode($r['rotate_request'], true); // a writer asks this device to make a new key
+            }
+            unset($r['rotate_request']);
             $r['view_only'] = (int) $r['view_only'] === 1;
             $r['needs_resync'] = (int) $r['needs_resync'] === 1;
             $r['created'] = (int) $r['created'];
@@ -571,6 +630,7 @@ final class App
         if ($id !== $this->device['id']) {
             $this->requireWriter();
         }
+        $this->requireNotMoving();
         $target = $this->one('SELECT * FROM devices WHERE id = ? AND group_id = ?', [$id, $this->device['group_id']]);
         if ($target === null) {
             throw new HttpError(404, 'no_device');
@@ -610,6 +670,7 @@ final class App
             throw new HttpError(403, 'wrong_sender');
         }
         $this->requireWriter();
+        $this->requireNotMoving();
         $seq = $this->int($hdr, 'seq', 1);
         $pktId = $this->str($hdr, 'id', self::HEX32);
         $epoch = $this->int($hdr, 'epoch', 1);
@@ -751,6 +812,7 @@ final class App
     private function backupPut(array $in): array
     {
         $this->requireWriter();
+        $this->requireNotMoving();
         $tokenHash = $this->str($in, 'token_hash', self::HEX64);
         $blob = $this->str($in, 'blob', self::B64U);
         if (strlen($blob) < 20 || strlen($blob) > 20000) {
@@ -785,6 +847,7 @@ final class App
     private function backupDelete(): array
     {
         $this->requireWriter();
+        $this->requireNotMoving();
         $this->q('DELETE FROM backups WHERE group_id = ?', [$this->device['group_id']]);
         return ['ok' => true];
     }
@@ -812,7 +875,7 @@ final class App
             $this->q("DELETE FROM packets WHERE pid IN ($inq)", $chunk);
         }
         $this->q('DELETE FROM rate_limits WHERE window_start < ?', [$this->now - self::DAY]);
-        return ['challenges' => $c, 'tokens' => $t, 'pairings' => count($expiredPairings), 'packets' => count($old)];
+        return ['challenges' => $c, 'tokens' => $t, 'pairings' => count($expiredPairings), 'packets' => count($old)] + $this->moveCleanup();
     }
 
     /** Apply migrations/NNN_*.sql not yet applied (tracked in schema_migrations). */

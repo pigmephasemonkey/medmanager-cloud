@@ -142,6 +142,11 @@ async function pair(approver, nw, viewOnly, group) {
   check((await call('POST', '/v1/auth/challenge', 'not json'))[1].error === 'bad_json', 'bad json');
   const [st2, e2] = await call('POST', '/v1/auth/challenge', { device: 'xyz' });
   check(st2 === 400 && e2.error === 'bad_field' && e2.message === 'bad or missing field: device', 'bad field message');
+  // A server without a move key (PROTOCOL.md §11) says so and refuses the move endpoints.
+  const [sst, si] = await call('GET', '/v1/server');
+  check(sst === 200 && si.version === '1.0.0' && si.move === false && si.sign_pub === null, 'server info without a move key ' + JSON.stringify(si));
+  const [mst, mr] = await call('POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp: 'AA' });
+  check(mst === 501 && mr.error === 'move_unsupported', 'move endpoints need a move key ' + JSON.stringify(mr));
 }
 
 // ---- create group
@@ -193,7 +198,7 @@ await pair(a, v, true, group);
   check(byId[a.id].name === 'QUJD' && byId[b.id].name === null && byId[v.id].view_only === true && byId[b.id].approved_by === a.id, 'device fields');
   check(typeof byId[b.id].created === 'number' && typeof byId[b.id].resync_since === 'number' && byId[a.id].resync_since === null, 'device number fields');
   const keys = Object.keys(r.devices[0]).join(',');
-  check(keys === 'id,sign_pub,dh_pub,name,status,view_only,approved_by,approval,needs_resync,resync_since,created,last_seen', 'device keys ' + keys);
+  check(keys === 'id,sign_pub,dh_pub,name,status,view_only,approved_by,approval,replaced_by,needs_resync,resync_since,created,last_seen', 'device keys ' + keys);
   check((await call('POST', '/v1/pairing', { code_hash: sha256('x') }, v))[1].error === 'view_only', 'view-only cannot start pairing');
 }
 

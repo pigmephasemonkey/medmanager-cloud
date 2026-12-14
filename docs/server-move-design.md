@@ -137,20 +137,28 @@ While `moving_out`: packet **uploads**, pairing, approve, revoke, epoch change a
 `POST /v1/move/commit-out` (token, writer) body `{"order":"<H>","peer":<prepared-in receipt>}`.
 Checks: the move is `moving_out`, `now < expires`, the receipt verifies with `to.sign_pub` from the order,
 its `order` = `H`, `phase` = `prepared-in`, `server` = `to.url`.
-Effect, in one transaction: compute `resync` (approved devices with unacked deliveries); delete the
-group's packets and deliveries (Workers: also the R2 bodies); group → `moved`; store and return
+Effect, in one transaction: compute `resync` (approved devices with unacked deliveries), then delete
+everything the old server holds for the group except the move record: packets and deliveries (Workers:
+also the R2 bodies), pairings, tokens, challenges, the recovery backup, the device rows and the group row.
+The `moves` row keeps the order (with its device list), the proofs, both receipts and `resync`. Returns
 `committed-out` (with `resync` and `backup`).
 
 `POST /v1/move/abort-out` (token, writer) `{"order":"<H>"}`: only while `moving_out` → back to `active`.
 The hourly cron does the same for any `moving_out` past `expires`.
 
-`POST /v1/move/revert-out` (token, writer) `{"order":"<H>","peer":<abandoned-in receipt>}`: only while
-`moved`. Group → `active`, `needs_resync` set for the stored `resync` list. Returns `reverted-out`.
+`POST /v1/move/revert-out` (signed request, §7.2, by a writer in the stored order, since the group's
+tokens are gone) `{"order":"<H>","peer":<abandoned-in receipt>}`: only while the move is committed.
+Recreates the group and its devices from the stored order and sets `needs_resync` for every approved
+device, since the packets are gone. The recovery backup is not restored; a writer can upload it again.
+Returns `reverted-out`.
 
-**A `moved` group:** challenge and token still work for its approved devices, so offline devices can still
-log in. Every other authenticated call answers `410 group_moved` with
-`{"move":{"o","s","gkp","pwp","committed":<committed-out receipt>}}`. `GET /v1/move` returns the same with
-status 200. The record is kept 180 days, then cron deletes the group, its devices and the move.
+**After the commit, the old server keeps only the move record, for 180 days** (Jay, 2026-12-14). Cron then
+deletes it. Because the device rows are gone, a device that comes back later finds its token refused
+(`401`), asks for a new challenge, and `POST /v1/auth/challenge` answers `410 group_moved` (with no
+details) when its id is in a stored order. The device then reads the record with
+`POST /v1/move/lookup`, a signed request (§7.2) whose `device` must be in the order's device list:
+`{"group","device":{"id","sign_pub"},"ts"}` → `{"o","s","gkp","pwp","committed":<committed-out receipt>}`.
+It is rate limited per IP like `backup/fetch`.
 
 ### 5.2 New server (role `in`)
 
@@ -160,8 +168,8 @@ Checks: `to.url` = own `public_url`, `to.sign_pub` = own key; `now < expires`; `
 not-view-only device in `devices` and `s` verifies with its `sign_pub`; every device id = first 16 bytes of
 SHA-256 of its `sign_pub`; **approval chain**: exactly one device with `approved_by` null (the creator),
 every other approval verifies under its approver's `sign_pub` from the list, and the approver is in the
-list; the group id and every device id are unknown here (`409 group_exists` / `409 device_exists` naming
-the id).
+list; the group id is unknown here, or belongs only to an earlier `importing` or `abandoned` attempt of
+this same group (`409 group_exists` otherwise); device ids already on this server follow §5.4.
 Effect: insert the group (`state = importing`, same id, epoch, kdf) and the devices (same status,
 view-only, approval, encrypted name). Returns `prepared-in`. Nothing about the group is usable yet: tokens
 are refused for `importing` groups.
@@ -193,6 +201,38 @@ Rules that keep it safe: old commits only after seeing new's `prepared-in`; new 
 seeing old's `committed-out`; once new is active it can't be abandoned, and once abandoned it can't
 activate. So the two servers can never both be live for the group, and the group can't be lost: the only
 in-between state (old `moved`, new `importing`) is finished by whichever device next talks to the old server.
+
+### 5.4 Device ids already on the new server
+
+Rule (Jay, 2026-12-14): a device id that already exists on the new server is accepted only when it belongs
+to the same pairing. Any other clash stops the move with a clear error.
+
+A device id is derived from the device's signing key, so the same id means the same key. The new server
+never sees the password, so it checks "same pairing" with what it can see. It accepts the existing row only
+when all of these hold:
+
+- the row is in the same group id as the order;
+- that group's stored `kdf` (a random salt and the iteration count, fixed when the group was made) equals
+  the order's `kdf`;
+- the stored `sign_pub` equals the order's;
+- that group is not live there: it is left over from an earlier move attempt of this group (`importing` or
+  `abandoned`).
+
+Then the leftover rows are replaced by the new import. The password itself is proven by `pwp`, which every
+app device checks before it switches (§6.3).
+
+Any other clash, such as the id being in another group or in a live copy of this group, answers
+`409 device_exists` with the device id and the reason, and nothing is imported. The app shows: "<device name>
+is already in another sync group on <new server>. Leave that group on that device, then try the move again."
+
+When a clash can happen, from the code: the Windows/Android app makes new device keys every time it creates
+or joins a group (`DeviceKeys.New()` in `CreateGroup` and `Join`). Two Android user profiles keep separate
+app data, so they always have different keys and ids, even on the same phone, and can't clash. The KOReader
+plugin keeps one device key for good (`Cloud:device()`; leaving a group doesn't clear it), so an e-reader
+that once joined a group on the new server and left it (its row stays as revoked) is the realistic clash.
+
+Suggestion, not part of this design: have the KOReader plugin make a new device key when it joins a group, as
+the app already does. A clash could then only come from an earlier attempt of the same move.
 
 ## 6. Device side
 
@@ -228,7 +268,8 @@ part went up), so the only change is to show "moving" instead of a sync error, i
 
 ### 6.3 Other devices following the move (app and KOReader)
 
-When any call to the old server answers `410 group_moved` (or `GET /v1/move` returns a record), the device:
+When the old server answers `410 group_moved` (from `auth/challenge`, after its token stopped working), the
+device reads the record with `POST /v1/move/lookup` and:
 
 1. Checks `s` with the `by` device's key from **its own cached device list**, not the server's.
 2. Checks `gkp` with its own group key; app devices also check `pwp` with their stored `PK`.
@@ -282,27 +323,29 @@ Replays and repeats are harmless because every endpoint is keyed by `H` and retu
 | Stolen unlocked writer device | It can already revoke and rekey today. The move additionally needs the password typed, and every other device asks its user before switching. Revoke the stolen device afterwards on the new server (this rekeys) |
 | Split brain (both servers live) | Commit order in §5.3: old decides first, new only follows old's signed decision; abandoned and activated are exclusive |
 | Theft of a server's `MOVE_KEY` | Lets someone forge that server's receipts, but an order still needs a device signature and `GK`. Rotate the key between moves |
+| Someone reading a move record | `move/lookup` needs a signature from a device in the order; the record holds only public keys, encrypted names, proofs and receipts |
 | Abuse of the unauthenticated new-server endpoints | `prepare-in` is rate limited and needs a device-signed order; `activate-in` needs old's signature; `abandon-in` needs a writer's signature |
 | The server learning the password | Unchanged: no password, `PK` or `GK` reaches any server. Proofs are HMACs over `H` |
 
 Metadata note: the new server learns the same metadata the old one had (group size, device keys,
 encrypted names), nothing more.
 
-## 9. Decisions for you
+## 9. Decisions
 
-1. **Device id clashes on the new server.** Ids are global on a server and a revoked device keeps its row.
-   If one of your devices ever joined a test group on the new server, the import would be refused. Option:
-   the new server deletes a clashing row when it is revoked in another group. The live Workers server has
-   no devices today, so this matters only for later moves.
-2. **Freeze window**: 15 minutes is proposed. Shorter lowers the time old refuses uploads; longer is
-   kinder to slow connections.
-3. **Old record retention**: 180 days is proposed for how long offline devices can still learn of the move.
+1. **Device id already on the new server**: decided by Jay on 2026-12-14. Accepted only for the same pairing,
+   otherwise the move stops with an error (§5.4).
+2. **What the old server keeps**: decided by Jay on 2026-12-14. Only the move record, for 180 days; every
+   other record of the group is dropped when the move commits (§5.1).
+3. **Freeze window**: 15 minutes proposed, still open. The freeze is the time between the old server's
+   prepare and its commit. During it the old server refuses new uploads, so changes made then wait in each
+   device's outbox and go to the new server after the switch. Syncing down still works. A normal move takes
+   seconds; 15 minutes is the most it can last if the device stops part way.
 
 ## 10. Size estimate (my estimate, not measured)
 
 | Part | Work | Rough size |
 | --- | --- | --- |
-| PHP server | migration 003, 7 endpoints, `GET /v1/server`, freeze/410 checks in existing endpoints, signing, cron | ~400 lines |
+| PHP server | migration 003, 8 endpoints, `GET /v1/server`, freeze/410 checks in existing endpoints, signing, cron | ~400 lines |
 | Workers server | the same in TypeScript, D1 schema, R2 cleanup, DER signing | ~450 lines |
 | Shared API suite | a two-server harness (PHP→PHP, Workers→Workers, PHP→Workers) and about 60 new checks | ~450 lines |
 | PROTOCOL.md §11 | this document, tightened | — |

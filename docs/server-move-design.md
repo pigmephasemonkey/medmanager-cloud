@@ -1,6 +1,6 @@
 # Moving a sync group to another server (design for review)
 
-Status: proposal, 2026-12-14. Nothing here is built. It extends `PROTOCOL.md` (v1) and would become its §11.
+Status: built, 2026-12-14 (PHP and Workers servers; the wire reference is `PROTOCOL.md` §11). Where the build differs: the old server deletes the group row at commit and keeps the device ids of the order for the `410` answer; a replaced `importing` attempt gets an `abandoned-in` receipt; a rotated device's name is re-sealed for its new id.
 
 ## 1. What it does
 

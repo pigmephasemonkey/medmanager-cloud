@@ -324,7 +324,7 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
-| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","needs_resync","resync_since","created","last_seen"}],"self"}` |
+| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen"}],"self"}` |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
 | `POST /v1/admin/purge` | cron key | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
@@ -336,6 +336,8 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `PUT /v1/backup` | token | `{"token_hash", "blob"}` (recovery backup) |
 | `POST /v1/backup/fetch` | none (rate limited) | `{"group","token"}` → `{"blob","kdf"}` |
 | `DELETE /v1/backup` | token | Remove backup |
+
+Moving a group to another server and changing a device's key: §11.
 
 `pairing/join` without a matching code: 404. 5 failed joins per IP per 10 minutes → 429.
 
@@ -364,3 +366,71 @@ additionally encrypts `blob` at rest with its own key from its config file.
   group key. The e-reader's own lock/encryption is the only protection there. Revoke a lost e-reader
   from another device (this rotates `GK`).
 - The server sees metadata: group size, packet sizes and times, IP addresses.
+
+## 11. Moving a group to another server
+
+Full design and reasoning: `docs/server-move-design.md`. This section is the wire reference.
+
+### 11.1 Server key
+
+Each server that takes part has a P-256 key `MOVE_KEY` (PHP `move_key`, base64url PKCS#8 DER) and knows
+its own address `public_url` (Workers `PUBLIC_URL`). `GET /v1/server` (no auth) →
+`{"version","url","sign_pub","move":true}`; without both values `{"sign_pub":null,"move":false}`, and
+every `/v1/move/*` endpoint answers `501 move_unsupported`.
+
+### 11.2 Order and receipts
+
+Order (exact JSON string `o`): `{"v":1,"type":"move","group","epoch","kdf","from":{"url","sign_pub"},
+"to":{"url","sign_pub"},"devices":[...],"by","created","expires","nonce"}`. `devices` holds every
+approved, revoked and rotated device as `GET /v1/devices` lists them on the old server (fields id,
+sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created).
+`expires` ≤ `created` + 15 minutes. `H` = lowercase hex SHA-256 of `o`.
+
+Wire form: `{"o","s","gkp","pwp"}`; `s` by `by` over `"mmcc v1 move-order\n" + o`;
+`gkp = b64url(HMAC-SHA256(HKDF(GK, info "mmcc v1 move-gk"), ASCII H))`,
+`pwp` the same with `PK` and info `"mmcc v1 move-pw"` (HKDF-SHA256, salt empty, 32 bytes). Servers
+store the proofs; devices check them. Test vector: GK = bytes 01..20, PK = bytes a0..bf,
+H = `6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b` →
+gkp `a7QDN6v8X4TzdtiurUnAaICYQXJhUH0qRMoSzRBIYtg`, pwp `yfPVG-cTSoZ3jI-7OYStzjCbDKDIR6vLoKy-JqZC4uA`.
+
+Receipt `{"r","s"}`: `r` = `{"v":1,"order":H,"group","server","phase","at",...}`, `s` by the server's
+move key over `"mmcc v1 move-receipt\n" + r`, checked against the key named in the order. Phases:
+`prepared-in`, `prepared-out`, `committed-out` (+ `resync` device ids, `backup` `{"token_hash","blob"}`
+or null), `activated-in`, `abandoned-in`, `reverted-out` (+ `resync`).
+
+Approval chain (servers at prepare-in, clients every round): exactly one device with `approved_by` null;
+every other `approval` verifies under its approver's key from the same list; the approver is a writer, or
+the device's own predecessor (`rotated`, `replaced_by` = this id, same view-only flag).
+
+### 11.3 Endpoints
+
+| Method and path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /v1/server` | none | Server key and address (§11.1) |
+| `POST /v1/move/prepare-in` | none (10 per IP per hour) | New server: wire form → `prepared-in`. Group held as `importing` |
+| `POST /v1/move/prepare-out` | token, writer, `by` | Old server: wire form → `prepared-out`. Freezes the group for the order's window |
+| `POST /v1/move/commit-out` | token, writer (a repeat needs no token) | `{"order":H,"peer":<prepared-in>}` → `committed-out`. Old server drops the group, keeps the move record 180 days |
+| `POST /v1/move/abort-out` | token, writer | `{"order":H}` before the commit: unfreeze |
+| `POST /v1/move/activate-in` | none | `{"order":H,"peer":<committed-out>}` → `activated-in`; no expiry check |
+| `POST /v1/move/abandon-in` | none | `{"order":H,"s"}`, `s` by a writer in the order over `"mmcc v1 move-abandon\n" + H` → `abandoned-in` |
+| `POST /v1/move/revert-out` | signed (§7.2), writer in the order | `{"order":H,"peer":<abandoned-in>}` → `reverted-out`; group back, every device needs a snapshot |
+| `POST /v1/move/lookup` | signed, device in the order (10 per IP per 10 min) | `{"group"}` → `{"o","s","gkp","pwp","committed"}` |
+| `POST /v1/devices/{id}/rotate-request` | token, writer | `{"created","s"}`, `s` over `"mmcc v1 rotate-request\n" + group + "\n" + id + "\n" + created` (≤ 7 days old) |
+| `POST /v1/devices/rotate` | token of the old key | `{"sign_pub","dh_pub","name","approval","proof"}` → `{"ok","device"}` |
+
+Every move endpoint is keyed by `H`, so a repeat returns the stored receipt. While the 15-minute freeze
+lasts, uploads, pairing, approve, revoke, epoch change, backup changes and rotation answer
+`409 group_moving`; fetch and ack keep working. Any request after `expires` ends the freeze.
+After the commit, `POST /v1/auth/challenge` for a device in the order answers `410 group_moved`.
+
+Other errors: `wrong_server`, `wrong_sender`, `wrong_group`, `bad_order`, `bad_chain`, `not_writer`,
+`bad_receipt`, `order_mismatch`, `move_expired`, `move_in_progress`, `move_committed`,
+`move_activated`, `group_exists`, `group_not_active`, `no_move`, and `409 device_exists` with
+`"clashes":[{"id","reason"}]` when an approved device id is already on the new server.
+
+Rotation: `approval` by the old key over the normal approve text for the new id with the same view-only
+flag; `proof` by the new key over `"mmcc v1 rotate\n" + group + "\n" + old id + "\n" + new id`; `name`
+re-sealed for the new id (its AAD is the device id). The old row becomes `rotated` with `replaced_by`,
+its undelivered packets move to the new id, and its tokens end. A pending request reaches the device as
+`"rotate":{"by","created","s"}` in its `auth/token` answer and on its own `GET /v1/devices` row. If the
+answer to `rotate` is lost, the device signs in with the new key: success means the rotation happened.

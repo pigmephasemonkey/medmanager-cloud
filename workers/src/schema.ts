@@ -84,6 +84,58 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
         count INTEGER NOT NULL)`,
     ],
   },
+  // (002_resync_since is part of 001 here: D1 started with devices.resync_since.)
+  {
+    // Moving a sync group to another server, and changing a device's key (PROTOCOL.md §11). Same as
+    // ../../migrations/003_move.sql. sync_groups.state: active | moving_out | importing.
+    name: '003_move',
+    statements: [
+      `ALTER TABLE sync_groups ADD COLUMN state TEXT NOT NULL DEFAULT 'active'`,
+      // A rotated device's row points at the row of its new key.
+      `ALTER TABLE devices ADD COLUMN replaced_by TEXT NULL`,
+      // A writer's signed request that this device make a new key: {"by","created","s"}.
+      `ALTER TABLE devices ADD COLUMN rotate_request TEXT NULL`,
+      // Revoked or rotated rows of an imported group whose id is already taken here by another group.
+      `CREATE TABLE IF NOT EXISTS retired_devices (
+        group_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        sign_pub TEXT NOT NULL,
+        dh_pub TEXT NOT NULL,
+        name TEXT NULL,
+        status TEXT NOT NULL,
+        view_only INTEGER NOT NULL DEFAULT 0,
+        approved_by TEXT NULL,
+        approval TEXT NULL,
+        replaced_by TEXT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (group_id, id))`,
+      // One row per move and role: 'out' on the old server, 'in' on the new one.
+      `CREATE TABLE IF NOT EXISTS moves (
+        order_hash TEXT NOT NULL,
+        role TEXT NOT NULL,
+        group_id TEXT NOT NULL,
+        order_text TEXT NOT NULL,
+        order_sig TEXT NOT NULL,
+        gkp TEXT NOT NULL,
+        pwp TEXT NOT NULL,
+        state TEXT NOT NULL,
+        expires INTEGER NOT NULL,
+        receipt_prepared TEXT NULL,
+        receipt_final TEXT NULL,
+        receipt_revert TEXT NULL,
+        peer_receipt TEXT NULL,
+        resync TEXT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        PRIMARY KEY (order_hash, role))`,
+      `CREATE INDEX IF NOT EXISTS ix_moves_group ON moves (group_id, role, state)`,
+      // Devices of a group that moved away: auth/challenge answers 410 group_moved for these ids.
+      `CREATE TABLE IF NOT EXISTS moved_devices (
+        device_id TEXT NOT NULL,
+        order_hash TEXT NOT NULL,
+        PRIMARY KEY (device_id, order_hash))`,
+    ],
+  },
 ];
 
 let migrated = false;

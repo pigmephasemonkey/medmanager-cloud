@@ -577,7 +577,14 @@ trait Move
         $receipt = $this->receipt($h, $gid, 'prepared-in');
         $this->db->beginTransaction();
         if ($leftover) {
-            $this->q("UPDATE moves SET state = 'abandoned', updated = ? WHERE group_id = ? AND role = 'in' AND state = 'prepared'", [$this->now, $gid]);
+            // An earlier attempt for this group is replaced: it can never activate now, so it gets its abandoned-in
+            // receipt, which the old server needs to revert that attempt if it had already committed it.
+            $replaced = $this->q("SELECT order_hash FROM moves WHERE group_id = ? AND role = 'in' AND state = 'prepared'", [$gid])
+                ->fetchAll(PDO::FETCH_COLUMN);
+            foreach ($replaced as $rh) {
+                $this->q("UPDATE moves SET state = 'abandoned', receipt_final = ?, updated = ? WHERE order_hash = ? AND role = 'in'",
+                    [json_encode($this->receipt($rh, $gid, 'abandoned-in'), JSON_UNESCAPED_SLASHES), $this->now, $rh]);
+            }
             $this->dropGroupRows($gid);
         }
         $this->q("INSERT INTO sync_groups (id, epoch, kdf, created, state) VALUES (?, ?, ?, ?, 'importing')",
@@ -777,9 +784,11 @@ trait Move
         }
         $stale = $this->q("SELECT * FROM moves WHERE role = 'in' AND state = 'prepared' AND expires < ?", [$this->now - self::$MOVE_ABANDON_MS])
             ->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($stale as $m) {
-            if ($this->moveKey() !== null) {
+        $abandoned = 0;
+        if ($stale !== [] && $this->moveKey() !== null) { // without a move key no receipt can be signed: leave them
+            foreach ($stale as $m) {
                 $this->abandonIn($m);
+                $abandoned++;
             }
         }
         $old = $this->q('SELECT order_hash FROM moves WHERE state <> \'prepared\' AND updated < ?', [$this->now - self::$MOVE_KEEP_MS])
@@ -788,6 +797,6 @@ trait Move
             $this->q('DELETE FROM moved_devices WHERE order_hash = ?', [$h]);
             $this->q("DELETE FROM moves WHERE order_hash = ? AND state <> 'prepared'", [$h]);
         }
-        return ['moves_expired' => count($expired), 'moves_abandoned' => count($stale), 'moves_deleted' => count($old)];
+        return ['moves_expired' => count($expired), 'moves_abandoned' => $abandoned, 'moves_deleted' => count($old)];
     }
 }

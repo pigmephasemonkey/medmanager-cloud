@@ -19,7 +19,7 @@ cat > "$TMP/config.php" <<EOF
 EOF
 MMCC_CONFIG="$TMP/config.php" php -S "127.0.0.1:$PORT" "$ROOT/public/index.php" >"$LOG" 2>&1 &
 SERVER=$!
-trap 'kill $SERVER 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
+trap 'kill $SERVER 2>/dev/null || true; rm -rf "$TMP"' EXIT INT TERM # || true: see run-workers.sh
 i=0
 until curl -fsS "http://127.0.0.1:$PORT/v1/ping" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 50 ] && { cat "$LOG"; echo "PHP server did not start"; exit 1; }; sleep 0.2

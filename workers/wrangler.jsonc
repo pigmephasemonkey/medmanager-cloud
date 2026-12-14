@@ -16,4 +16,10 @@
   // Secrets, set with `npx wrangler secret put <NAME>` (never in this file):
   //   SERVER_KEY  32 random bytes, base64url: the at-rest key for recovery backups
   //   CRON_KEY    random string for POST /v1/cron and POST /v1/admin/purge (X-Cron-Key header)
+  //   MOVE_KEY    P-256 private key, base64url PKCS#8 DER: signs move receipts (PROTOCOL.md §11,
+  //               docs/server-move-design.md §3). Make one with
+  //               node -e 'const c=require("crypto");process.stdout.write(c.generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({type:"pkcs8",format:"der"}).toString("base64url"))' | npx wrangler secret put MOVE_KEY
+  // Var for moving a group to or from this server, set in "vars" here or in the dashboard:
+  //   PUBLIC_URL  this Worker's own address, e.g. "https://medmanager-cloud.<you>.workers.dev" (no trailing /)
+  // Without both MOVE_KEY and PUBLIC_URL, GET /v1/server says "move": false and /v1/move/* answers 501.
 }

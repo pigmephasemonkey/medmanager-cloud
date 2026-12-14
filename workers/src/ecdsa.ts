@@ -1,5 +1,5 @@
 // P-256 keys and signatures the way the PHP server checks them with OpenSSL.
-import { HttpError, unb64u, toHex, utf8 } from './util';
+import { b64u, HttpError, unb64u, toHex, utf8 } from './util';
 
 /** PHP App::pem(): the SPKI must be a P-256 EC public key, else 400 bad_key. */
 export async function importP256(spkiB64u: string): Promise<CryptoKey> {
@@ -81,4 +81,56 @@ export async function gcmOpen(key: Uint8Array, raw: Uint8Array, aad: string): Pr
   } catch {
     return null;
   }
+}
+
+/** Raw r||s (what WebCrypto signs) to DER ECDSA-Sig-Value (what PHP's openssl_sign gives and clients verify). */
+export function rawToDer(raw: Uint8Array): Uint8Array {
+  const int = (v: Uint8Array): number[] => {
+    let i = 0;
+    while (i < v.length - 1 && v[i] === 0) i++;
+    const b = Array.from(v.subarray(i));
+    if (b[0] & 0x80) b.unshift(0);
+    return [0x02, b.length, ...b];
+  };
+  const body = [...int(raw.subarray(0, 32)), ...int(raw.subarray(32, 64))];
+  return new Uint8Array([0x30, body.length, ...body]);
+}
+
+/** A server's move key (PHP Move::moveKey()): the private key and its SPKI, base64url. */
+export interface MoveKey {
+  key: CryptoKey;
+  spki: string;
+}
+
+const moveKeys = new Map<string, Promise<MoveKey>>();
+
+/** Reads MOVE_KEY (base64url PKCS#8 DER of a P-256 key); 500 move_key_invalid when it isn't one. */
+export function importMoveKey(pkcs8B64u: string): Promise<MoveKey> {
+  let p = moveKeys.get(pkcs8B64u);
+  if (p === undefined) {
+    p = (async () => {
+      const der = unb64u(pkcs8B64u);
+      let key: CryptoKey;
+      let spki: ArrayBuffer;
+      try {
+        key = await crypto.subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+        const jwk = (await crypto.subtle.exportKey('jwk', key)) as JsonWebKey;
+        const pub = await crypto.subtle.importKey('jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, ext: true },
+          { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+        spki = (await crypto.subtle.exportKey('spki', pub)) as ArrayBuffer;
+      } catch {
+        throw new HttpError(500, 'move_key_invalid');
+      }
+      return { key, spki: b64u(new Uint8Array(spki)) };
+    })();
+    p.catch(() => moveKeys.delete(pkcs8B64u));
+    moveKeys.set(pkcs8B64u, p);
+  }
+  return p;
+}
+
+/** PHP openssl_sign(..., OPENSSL_ALGO_SHA256) with the move key: base64url DER signature. */
+export async function signDer(key: CryptoKey, message: string): Promise<string> {
+  const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, utf8(message)));
+  return b64u(rawToDer(raw));
 }

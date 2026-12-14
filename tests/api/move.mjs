@@ -455,6 +455,8 @@ async function fullGroup() {
   const [p3s, p3] = await call(NEW, 'POST', '/v1/move/prepare-in', m3.w, null, now, freshIp());
   check(p3s === 200 && receiptOk(p3.receipt, NEW, m3.h, 'prepared-in'), 'same pairing: an importing leftover is replaced ' + j(p3));
   check((await call(NEW, 'POST', '/v1/move/activate-in', { order: m2.h, peer: p2.receipt }))[1].error !== undefined, 'the replaced attempt is gone');
+  const [rab, rabr] = await call(NEW, 'POST', '/v1/move/abandon-in', { order: m2.h, s: g.a.sig('mmcc v1 move-abandon\n' + m2.h) });
+  check(rab === 200 && receiptOk(rabr.receipt, NEW, m2.h, 'abandoned-in'), 'the replaced attempt has its abandoned-in receipt (so the old server could revert it) ' + j(rabr));
   check((await call(OLD, 'POST', '/v1/move/prepare-out', m3.w, g.a))[0] === 200, 'prepare-out m3');
   const [, c3] = await call(OLD, 'POST', '/v1/move/commit-out', { order: m3.h, peer: p3.receipt }, g.a);
   const [a3s] = await call(NEW, 'POST', '/v1/move/activate-in', { order: m3.h, peer: c3.receipt });

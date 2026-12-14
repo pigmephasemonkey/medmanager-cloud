@@ -14,8 +14,10 @@ WRANGLER_SEND_METRICS=false setsid npx wrangler dev --ip 127.0.0.1 --port "$PORT
   --var MMCC_TEST_MODE:1 --var CRON_KEY:cronsecret --var "SERVER_KEY:$KEY" --test-scheduled \
   --show-interactive-dev-session=false >"$LOG" 2>&1 &
 SERVER=$!
-# wrangler dev stops cleanly on Ctrl+C (SIGINT), not on SIGTERM; KILL is the fallback.
-stop() { kill -INT -$SERVER 2>/dev/null; sleep 2; kill -KILL -$SERVER 2>/dev/null; rm -rf "$TMP"; }
+# wrangler dev stops cleanly on Ctrl+C (SIGINT), not on SIGTERM; KILL is the fallback. Each kill may find
+# nothing left to stop, so it must not fail: under set -e a failing command in the EXIT trap ends the
+# script with status 1 even after every test passed.
+stop() { kill -INT -$SERVER 2>/dev/null || true; sleep 2; kill -KILL -$SERVER 2>/dev/null || true; rm -rf "$TMP"; }
 trap stop EXIT INT TERM
 i=0
 until curl -fsS "http://127.0.0.1:$PORT/v1/ping" >/dev/null 2>&1; do

@@ -2,7 +2,8 @@
 
 /** Error that maps to an HTTP status and a JSON error body (PHP: HttpError). */
 export class HttpError extends Error {
-  constructor(public status: number, public err: string, message = '') {
+  /** extra: more fields for the JSON error body (move: "clashes"). */
+  constructor(public status: number, public err: string, message = '', public extra: Record<string, unknown> = {}) {
     super(message !== '' ? message : err);
   }
 }
@@ -121,3 +122,11 @@ export function values(v: Record<string, unknown> | unknown[]): unknown[] {
 
 /** PHP preg_match on the API's patterns. */
 export type Check = RegExp | ((s: string) => boolean);
+
+/**
+ * PHP json_encode($v, JSON_UNESCAPED_SLASHES) for JSON-safe values: like JSON.stringify, but characters
+ * outside ASCII are written as \uXXXX escapes, as PHP does without JSON_UNESCAPED_UNICODE.
+ */
+export function phpJson(v: unknown): string {
+  return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}

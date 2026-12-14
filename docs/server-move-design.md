@@ -144,7 +144,8 @@ The `moves` row keeps the order (with its device list), the proofs, both receipt
 `committed-out` (with `resync` and `backup`).
 
 `POST /v1/move/abort-out` (token, writer) `{"order":"<H>"}`: only while `moving_out` → back to `active`.
-The hourly cron does the same for any `moving_out` past `expires`.
+Any request that finds a `moving_out` move past `expires` treats it as aborted first, so the freeze
+ends on time; the hourly cron only tidies the rows.
 
 `POST /v1/move/revert-out` (signed request, §7.2, by a writer in the stored order, since the group's
 tokens are gone) `{"order":"<H>","peer":<abandoned-in receipt>}`: only while the move is committed.
@@ -336,10 +337,12 @@ encrypted names), nothing more.
    otherwise the move stops with an error (§5.4).
 2. **What the old server keeps**: decided by Jay on 2026-12-14. Only the move record, for 180 days; every
    other record of the group is dropped when the move commits (§5.1).
-3. **Freeze window**: 15 minutes proposed, still open. The freeze is the time between the old server's
-   prepare and its commit. During it the old server refuses new uploads, so changes made then wait in each
-   device's outbox and go to the new server after the switch. Syncing down still works. A normal move takes
-   seconds; 15 minutes is the most it can last if the device stops part way.
+3. **Freeze window**: decided by Jay on 2026-12-14, 15 minutes. The freeze is the time between the old
+   server's prepare and its commit. During it the old server refuses new uploads, so changes made then wait
+   in each device's outbox and go to the new server after the switch. Syncing down still works. A normal move
+   takes seconds; 15 minutes is the most it can last if the device stops part way. The old server checks the
+   expiry on every request, so the limit holds even though cleanup runs only hourly (Cron Trigger on Workers,
+   `bin/cron.php` on cPanel).
 
 ## 10. Size estimate (my estimate, not measured)
 

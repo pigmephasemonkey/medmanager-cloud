@@ -44,12 +44,19 @@ PHP 8.3 and MariaDB 10.11). There is no build step.
      'user' => '<db user>', 'pass' => '<db password>',
      'server_key' => '<32 random bytes, base64url>',   // at-rest key for recovery backups
      'cron_key' => '<random string>',                  // for POST /v1/cron (X-Cron-Key header)
+     // Optional, to let groups move to or from this server (PROTOCOL.md §11):
+     'move_key' => '<P-256 private key, base64url PKCS#8 DER>',
+     'public_url' => 'https://your-server.example',    // this server's own address, no trailing /
    ];
    ```
 
    Make the two keys with
    `php -r 'echo rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "="), "\n";'`.
    Keep `server_key` safe: without it, stored recovery backups can't be opened.
+   Make `move_key` with
+   `php -r '$k = openssl_pkey_new(["private_key_type" => OPENSSL_KEYTYPE_EC, "curve_name" => "prime256v1"]); openssl_pkey_export($k, $pem); echo rtrim(strtr(base64_encode(base64_decode(preg_replace("/-----[^-]+-----|\\s/", "", $pem))), "+/", "-_"), "="), "\n";'`
+   (or the `node` command in the Workers steps). It signs move receipts only. Without `move_key` and
+   `public_url` the server still works, but groups can't move to or from it.
 3. Put the code on the server and point the site at `public/`:
    - **cPanel:** Git Version Control clones this repo to `~/repos/medmanager-cloud`, and "Update from
      Remote" pulls new commits. The domain's docroot holds a two-line `index.php` that requires
@@ -87,6 +94,15 @@ Needs Node.js 22.19 or later (what wrangler 4.173 asks for) and a Cloudflare acc
    ```
 
    Keep a copy of `SERVER_KEY` somewhere safe: without it, stored recovery backups can't be opened.
+   Optional, to let groups move to or from this server (PROTOCOL.md §11): set the secret `MOVE_KEY`
+   and the variable `PUBLIC_URL` (this Worker's own address, no trailing `/`):
+
+   ```sh
+   node -e 'const c=require("crypto");process.stdout.write(c.generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({type:"pkcs8",format:"der"}).toString("base64url"))' | npx wrangler secret put MOVE_KEY
+   npx wrangler deploy --var PUBLIC_URL:https://medmanager-cloud.<your-subdomain>.workers.dev
+   ```
+
+   (or add `"vars": {"PUBLIC_URL": "..."}` to your own copy of `wrangler.jsonc`).
 6. Deploy prints the address, `https://medmanager-cloud.<your-subdomain>.workers.dev`. Check it with
    `node ../tests/api/smoke.mjs <that address>`. To use your own domain, add a Custom Domain to the
    Worker in the dashboard.
@@ -144,7 +160,10 @@ The shared HTTP suite, run against each version on your own machine (nothing is 
 ```sh
 sh tests/api/run-php.sh                         # PHP's built-in server + the mmcc_test database
 (cd workers && npm install) && sh tests/api/run-workers.sh   # wrangler dev, local D1 and R2
+sh tests/api/run-move.sh                        # moves between two servers: PHP→PHP, Workers→Workers and both mixes
 ```
+
+`run-move.sh` also needs a second test database, `mmcc_test2`, with the same user.
 
 Both runners start the server in a test mode that lets the suite set the clock and the caller's
 address. Never turn test mode on for a real server (`'test_mode' => true` in the PHP config, or

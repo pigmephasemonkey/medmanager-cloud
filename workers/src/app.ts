@@ -1,9 +1,9 @@
-// Cloud Connect blind relay for Cloudflare Workers: a port of ../../src/App.php with the same HTTP API,
-// JSON shapes, error codes, limits and retention. See ../../PROTOCOL.md. Comments name the PHP method each
-// function copies; where the two can't behave the same, README.md ("Differences") says so.
-import { deviceIdOf, gcmOpen, gcmSeal, importP256, verify } from './ecdsa';
+// Cloud Connect blind relay for Cloudflare Workers: a port of ../../src/App.php and ../../src/Move.php with
+// the same HTTP API, JSON shapes, error codes, limits and retention. See ../../PROTOCOL.md. Comments name the
+// PHP method each function copies; where the two can't behave the same, README.md ("Differences") says so.
+import { deviceIdOf, gcmOpen, gcmSeal, importMoveKey, importP256, MoveKey, signDer, verify } from './ecdsa';
 import {
-  b64u, byteLength, Check, field, hashEquals, HttpError, isArr, phpEmpty, phpInt, randomBytes, randomHex,
+  b64u, byteLength, Check, field, hashEquals, HttpError, isArr, phpEmpty, phpInt, phpJson, randomBytes, randomHex,
   sha256Hex, unb64u, utf8, values,
 } from './util';
 
@@ -31,12 +31,32 @@ const ANY: Check = (s) => {
   const n = byteLength(s);
   return n >= 1 && n <= 10000;
 };
+/** PHP '/^\{.*\}$/sD': a JSON object as a string. */
+const OBJ: Check = (s) => s.length >= 2 && s.startsWith('{') && s.endsWith('}');
+/** PHP '#^https?://[^\s]{1,300}$#D': PCRE's \s is ASCII whitespace there, and {1,300} counts bytes. */
+const URL_CHECK: Check = (s) => {
+  const m = /^https?:\/\//.exec(s);
+  if (m === null) return false;
+  const rest = s.slice(m[0].length);
+  const n = byteLength(rest);
+  return n >= 1 && n <= 300 && !/[\t\n\v\f\r ]/.test(rest);
+};
+
+const MOVE_WINDOW_MS = 900000; // 15 minutes: longest freeze
+const MOVE_KEEP_MS = 180 * DAY; // old server keeps the move record 180 days
+const MOVE_ABANDON_MS = 30 * DAY; // new server abandons an import 30 days after expiry
+const ROTATE_MAX_AGE_MS = 7 * DAY; // a rotate request is good for 7 days
+const MOVE_MAX_DEVICES = 500;
 
 export interface Env {
   DB: D1Database;
   PACKETS: R2Bucket;
   SERVER_KEY?: string;
   CRON_KEY?: string;
+  /** P-256 private key, base64url PKCS#8 DER: signs move receipts (PHP config move_key). */
+  MOVE_KEY?: string;
+  /** This server's own address, e.g. https://example.workers.dev (PHP config public_url). */
+  PUBLIC_URL?: string;
   MMCC_TEST_MODE?: string;
 }
 
@@ -75,7 +95,12 @@ export class App {
       }
       return [200, await this.route(method, path, body, query, headers)];
     } catch (e) {
-      if (e instanceof HttpError) return [e.status, { error: e.err, message: e.message }];
+      if (e instanceof HttpError) {
+        // PHP: ['error' => ..., 'message' => ...] + $e->extra (error and message first, never replaced)
+        const out: Row = { error: e.err, message: e.message };
+        for (const [k, v] of Object.entries(e.extra)) if (!(k in out)) out[k] = v;
+        return [e.status, out];
+      }
       throw e;
     }
   }
@@ -100,6 +125,16 @@ export class App {
     if (m === 'POST' && r === 'pairing/join') return this.pairingJoin(await this.signed(path, body));
     if (m === 'POST' && (mm = /^pairing\/([0-9a-f]{32})\/status$/.exec(r))) return this.pairingStatus(mm[1], await this.signed(path, body));
     if (m === 'POST' && r === 'backup/fetch') return this.backupFetch(this.json(body));
+    if (m === 'GET' && r === 'server') return this.serverInfo();
+    if (m === 'POST' && r === 'move/prepare-in') return this.movePrepareIn(this.json(body));
+    if (m === 'POST' && r === 'move/activate-in') return this.moveActivateIn(this.json(body));
+    if (m === 'POST' && r === 'move/abandon-in') return this.moveAbandonIn(this.json(body));
+    if (m === 'POST' && r === 'move/revert-out') return this.moveRevertOut(await this.signed(path, body));
+    if (m === 'POST' && r === 'move/lookup') return this.moveLookup(await this.signed(path, body));
+    if (m === 'POST' && r === 'move/commit-out') {
+      const repeat = await this.moveCommitRepeat(this.json(body));
+      if (repeat !== null) return repeat;
+    }
 
     await this.authenticate(headers);
 
@@ -119,6 +154,11 @@ export class App {
     if (m === 'POST' && r === 'packets/skip') return this.packetSkip(this.json(body));
     if (m === 'PUT' && r === 'backup') return this.backupPut(this.json(body));
     if (m === 'DELETE' && r === 'backup') return this.backupDelete();
+    if (m === 'POST' && r === 'move/prepare-out') return this.movePrepareOut(this.json(body));
+    if (m === 'POST' && r === 'move/commit-out') return this.moveCommitOut(this.json(body));
+    if (m === 'POST' && r === 'move/abort-out') return this.moveAbortOut(this.json(body));
+    if (m === 'POST' && (mm = /^devices\/([0-9a-f]{32})\/rotate-request$/.exec(r))) return this.rotateRequest(mm[1], this.json(body));
+    if (m === 'POST' && r === 'devices/rotate') return this.rotate(this.json(body));
     throw new HttpError(404, 'not_found');
   }
 
@@ -155,7 +195,7 @@ export class App {
   /** Signed request (PHP App::signed()): {"p": payload-json-string, "s": sig}. Key = payload.device.sign_pub. */
   private async signed(path: string, body: Uint8Array): Promise<Row> {
     const outer = this.json(body);
-    const p = this.str(outer, 'p', (s) => s.length >= 2 && s.startsWith('{') && s.endsWith('}'));
+    const p = this.str(outer, 'p', OBJ);
     if (byteLength(p) > 200000) throw new HttpError(413, 'too_large');
     const s = this.str(outer, 's', B64U);
     const payload = this.json(p);
@@ -203,10 +243,16 @@ export class App {
     const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(h);
     if (!m) throw new HttpError(401, 'no_token');
     const row = await this.one(
-      'SELECT d.* FROM tokens t JOIN devices d ON d.id = t.device_id WHERE t.token_hash = ? AND t.expires > ?',
+      `SELECT d.*, g.state AS group_state FROM tokens t JOIN devices d ON d.id = t.device_id JOIN sync_groups g ON g.id = d.group_id
+       WHERE t.token_hash = ? AND t.expires > ?`,
       await sha256Hex(m[1]), this.now,
     );
-    if (row === null || row.status !== 'approved') throw new HttpError(401, 'bad_token');
+    if (row === null || row.status !== 'approved' || !(row.group_state === 'active' || row.group_state === 'moving_out')) {
+      throw new HttpError(401, 'bad_token');
+    }
+    if (row.group_state === 'moving_out' && (await this.liveMoveOut(String(row.group_id))) === null) {
+      row.group_state = 'active'; // the freeze ran out: the move counts as aborted
+    }
     this.device = row;
     if (row.last_seen === null || this.now - Number(row.last_seen) > 60000) {
       await this.run('UPDATE devices SET last_seen = ? WHERE id = ?', this.now, row.id);
@@ -236,8 +282,11 @@ export class App {
   private async authChallenge(input: Json): Promise<Result> {
     const dev = this.str(input, 'device', HEX32);
     await this.rateLimit('chal:' + dev, 30, 60000);
-    const row = await this.one('SELECT status FROM devices WHERE id = ?', dev);
-    if (row === null || row.status !== 'approved') throw new HttpError(403, 'not_approved');
+    const row = await this.one('SELECT d.status, g.state FROM devices d LEFT JOIN sync_groups g ON g.id = d.group_id WHERE d.id = ?', dev);
+    if (row === null && (await this.deviceMovedAway(dev))) throw new HttpError(410, 'group_moved');
+    if (row === null || row.status !== 'approved' || !(row.state === 'active' || row.state === 'moving_out')) {
+      throw new HttpError(403, 'not_approved');
+    }
     const c = b64u(randomBytes(32));
     await this.run('INSERT INTO challenges (challenge, device_id, expires) VALUES (?, ?, ?)', c, dev, this.now + 120000);
     return { challenge: c, expires: this.now + 120000 };
@@ -250,13 +299,17 @@ export class App {
     const row = await this.one('SELECT * FROM challenges WHERE challenge = ? AND device_id = ?', c, dev);
     await this.run('DELETE FROM challenges WHERE challenge = ?', c); // single use
     if (row === null || Number(row.expires) < this.now) throw new HttpError(401, 'bad_challenge');
-    const d = await this.one('SELECT * FROM devices WHERE id = ?', dev);
-    if (d === null || d.status !== 'approved') throw new HttpError(403, 'not_approved');
+    const d = await this.one('SELECT d.*, g.state AS group_state FROM devices d LEFT JOIN sync_groups g ON g.id = d.group_id WHERE d.id = ?', dev);
+    if (d === null || d.status !== 'approved' || !(d.group_state === 'active' || d.group_state === 'moving_out')) {
+      throw new HttpError(403, 'not_approved');
+    }
     if (!(await verify(String(d.sign_pub), 'mmcc v1 auth\n' + c + '\n' + dev, sig))) throw new HttpError(401, 'bad_signature');
     const token = b64u(randomBytes(32));
     const exp = this.now + 3600000;
     await this.run('INSERT INTO tokens (token_hash, device_id, expires) VALUES (?, ?, ?)', await sha256Hex(token), dev, exp);
-    return { token, expires: exp };
+    const out: Row = { token, expires: exp };
+    if (d.rotate_request !== null) out.rotate = JSON.parse(String(d.rotate_request));
+    return out;
   }
 
   // ---------------------------------------------------------------- groups
@@ -293,6 +346,7 @@ export class App {
 
   private async groupEpoch(input: Json): Promise<Result> {
     this.requireWriter();
+    this.requireNotMoving();
     const epoch = this.int(input, 'epoch', 2);
     const n = await this.run('UPDATE sync_groups SET epoch = ? WHERE id = ? AND epoch = ?', epoch, this.dev.group_id, epoch - 1);
     if (n !== 1) throw new HttpError(409, 'epoch_conflict');
@@ -303,6 +357,7 @@ export class App {
 
   private async pairingStart(input: Json): Promise<Result> {
     this.requireWriter();
+    this.requireNotMoving();
     const codeHash = this.str(input, 'code_hash', HEX64);
     const viewOnly = phpEmpty(field(input, 'view_only')) ? 0 : 1;
     const id = randomHex(16);
@@ -376,6 +431,7 @@ export class App {
 
   private async pairingApprove(id: string, input: Json): Promise<Result> {
     this.requireWriter();
+    this.requireNotMoving();
     const row = await this.one('SELECT * FROM pairings WHERE id = ? AND group_id = ?', id, this.dev.group_id);
     if (row === null || row.status !== 'joined' || Number(row.expires) <= this.now) throw new HttpError(409, 'not_joinable');
     if (row.approver_id !== this.dev.id) throw new HttpError(403, 'not_approver');
@@ -408,11 +464,20 @@ export class App {
   // ---------------------------------------------------------------- devices
 
   private async devices(): Promise<Result> {
+    const gid = this.dev.group_id;
     const rows = await this.all(
-      "SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created, last_seen FROM devices WHERE group_id = ? AND status <> 'pending' ORDER BY created",
-      this.dev.group_id,
+      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, rotate_request
+       FROM devices WHERE group_id = ? AND status <> 'pending'
+       UNION ALL
+       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL
+       FROM retired_devices WHERE group_id = ? ORDER BY created, id`,
+      gid, gid,
     );
     for (const r of rows) {
+      if (r.id === this.dev.id && r.rotate_request !== null) {
+        r.rotate = JSON.parse(String(r.rotate_request)); // a writer asks this device to make a new key
+      }
+      delete r.rotate_request;
       r.view_only = Number(r.view_only) === 1;
       r.needs_resync = Number(r.needs_resync) === 1;
       r.created = Number(r.created);
@@ -436,6 +501,7 @@ export class App {
 
   private async deviceRevoke(id: string): Promise<Result> {
     if (id !== this.dev.id) this.requireWriter();
+    this.requireNotMoving();
     const target = await this.one('SELECT * FROM devices WHERE id = ? AND group_id = ?', id, this.dev.group_id);
     if (target === null) throw new HttpError(404, 'no_device');
     await this.db.batch([
@@ -476,6 +542,7 @@ export class App {
       throw new HttpError(403, 'wrong_sender');
     }
     this.requireWriter();
+    this.requireNotMoving();
     const seq = this.int(hdr, 'seq', 1);
     const pktId = this.str(hdr, 'id', HEX32);
     const epoch = this.int(hdr, 'epoch', 1);
@@ -683,6 +750,7 @@ export class App {
 
   private async backupPut(input: Json): Promise<Result> {
     this.requireWriter();
+    this.requireNotMoving();
     const tokenHash = this.str(input, 'token_hash', HEX64);
     const blob = this.str(input, 'blob', B64U);
     if (blob.length < 20 || blob.length > 20000) throw new HttpError(400, 'bad_field', 'blob');
@@ -707,8 +775,681 @@ export class App {
 
   private async backupDelete(): Promise<Result> {
     this.requireWriter();
+    this.requireNotMoving();
     await this.run('DELETE FROM backups WHERE group_id = ?', this.dev.group_id);
     return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- move (PHP src/Move.php)
+  //
+  // Moving a sync group to another server (PROTOCOL.md §11, docs/server-move-design.md) and changing a
+  // device's key (§11.5). The servers never call each other: the device carries each server's signed
+  // receipt to the other. Old server (role "out"): prepare-out → commit-out (needs new's prepared-in) →
+  // revert-out (needs new's abandoned-in). New server (role "in"): prepare-in → activate-in (needs old's
+  // committed-out) | abandon-in. A D1 batch stands in for each PHP transaction; lists of ids go to SQL as
+  // one JSON parameter (json_each) to stay inside D1's queries-per-request budget.
+
+  private publicUrl(): string | null {
+    const u = (this.env.PUBLIC_URL ?? '').replace(/\/+$/, '');
+    return u === '' ? null : u;
+  }
+
+  /** PHP Move::moveKey(): null without MOVE_KEY or PUBLIC_URL. */
+  private async moveKey(): Promise<MoveKey | null> {
+    const raw = this.env.MOVE_KEY ?? '';
+    if (raw === '' || this.publicUrl() === null) return null;
+    return importMoveKey(raw);
+  }
+
+  private async requireMove(): Promise<MoveKey> {
+    const k = await this.moveKey();
+    if (k === null) throw new HttpError(501, 'move_unsupported');
+    return k;
+  }
+
+  private async serverInfo(): Promise<Result> {
+    const k = await this.moveKey();
+    return { version: VERSION, url: this.publicUrl(), sign_pub: k?.spki ?? null, move: k !== null };
+  }
+
+  /** Receipt: {"r": JSON string, "s": sig over "mmcc v1 move-receipt\n" + r}. */
+  private async receipt(h: string, group: string, phase: string, extra: Row = {}): Promise<Row> {
+    const { key } = await this.requireMove();
+    const r = phpJson({ v: 1, order: h, group, server: this.publicUrl(), phase, at: this.now, ...extra });
+    return { r, s: await signDer(key, 'mmcc v1 move-receipt\n' + r) };
+  }
+
+  /** Checks a peer server's receipt against the key named in the order; returns the receipt's fields. */
+  private async peerReceipt(rec: unknown, order: Row, side: 'from' | 'to', h: string, phase: string): Promise<Row> {
+    if (!isArr(rec)) throw new HttpError(400, 'bad_field', 'peer');
+    const r = this.str(rec, 'r', OBJ);
+    const s = this.str(rec, 's', B64U);
+    const peer = order[side] as Row;
+    if (!(await verify(String(peer.sign_pub), 'mmcc v1 move-receipt\n' + r, s))) {
+      throw new HttpError(400, 'bad_receipt', 'receipt signature');
+    }
+    let f: unknown = null;
+    try {
+      f = JSON.parse(r);
+    } catch {
+      f = null;
+    }
+    if (!isArr(f) || field(f, 'v') !== 1 || field(f, 'order') !== h || field(f, 'phase') !== phase
+      || field(f, 'server') !== peer.url || field(f, 'group') !== order.group) {
+      throw new HttpError(400, 'bad_receipt', `expected ${phase}`);
+    }
+    return f as Row;
+  }
+
+  /** The device list of an order (checked by wireOrder() before it was stored). */
+  private static orderDevices(order: Row): Row[] {
+    return order.devices as Row[];
+  }
+
+  /** Reads the wire form {"o","s","gkp","pwp"} and checks the order's shape and signature (not the servers). */
+  private async wireOrder(input: Json): Promise<{ order: Row; h: string; o: string; s: string; gkp: string; pwp: string }> {
+    const o = this.str(input, 'o', OBJ);
+    if (byteLength(o) > 1000000) throw new HttpError(413, 'too_large');
+    const s = this.str(input, 's', B64U);
+    const gkp = this.str(input, 'gkp', B64U);
+    const pwp = this.str(input, 'pwp', B64U);
+    let order: unknown = null;
+    try {
+      order = JSON.parse(o);
+    } catch {
+      order = null;
+    }
+    if (!isArr(order) || field(order, 'v') !== 1 || field(order, 'type') !== 'move') throw new HttpError(400, 'bad_order');
+    this.str(order, 'group', HEX32);
+    this.int(order, 'epoch', 1);
+    const kdf = field(order, 'kdf');
+    if (!isArr(kdf) || field(kdf, 'alg') !== 'pbkdf2-sha256') throw new HttpError(400, 'bad_field', 'kdf');
+    this.int(kdf, 'iter', 10000, 10000000);
+    this.str(kdf, 'salt', B64U);
+    for (const side of ['from', 'to']) {
+      const x = field(order, side);
+      if (!isArr(x)) throw new HttpError(400, 'bad_field', side);
+      this.str(x, 'url', URL_CHECK);
+      await importP256(this.str(x, 'sign_pub', B64U));
+    }
+    const ord = order as Row;
+    const trim = (u: unknown) => String(u).replace(/\/+$/, '');
+    if (trim((ord.from as Row).url) === trim((ord.to as Row).url)) {
+      throw new HttpError(400, 'bad_order', 'from and to are the same server');
+    }
+    const by = this.str(order, 'by', HEX32);
+    const created = this.int(order, 'created', 1);
+    const expires = this.int(order, 'expires', 1);
+    if (expires <= created || expires - created > MOVE_WINDOW_MS) {
+      throw new HttpError(400, 'bad_order', 'expires must be within 15 minutes of created');
+    }
+    this.str(order, 'nonce', B64U);
+    const devs = field(order, 'devices');
+    if (!Array.isArray(devs) || devs.length === 0 || devs.length > MOVE_MAX_DEVICES) throw new HttpError(400, 'bad_field', 'devices');
+    const ids = new Map<string, Row>();
+    for (const d of devs) {
+      if (!isArr(d)) throw new HttpError(400, 'bad_field', 'devices');
+      const id = this.str(d, 'id', HEX32);
+      this.str(d, 'sign_pub', B64U);
+      this.str(d, 'dh_pub', B64U);
+      for (const [k, pat] of [['name', B64U], ['approved_by', HEX32], ['approval', B64U], ['replaced_by', HEX32]] as const) {
+        if (field(d, k) !== null) this.str(d, k, pat);
+      }
+      const st = field(d, 'status');
+      if (!(st === 'approved' || st === 'revoked' || st === 'rotated') || typeof field(d, 'view_only') !== 'boolean') {
+        throw new HttpError(400, 'bad_field', 'devices');
+      }
+      this.int(d, 'created');
+      if (ids.has(id)) throw new HttpError(400, 'bad_order', 'device listed twice');
+      ids.set(id, d as Row);
+    }
+    const signer = ids.get(by);
+    if (signer === undefined || signer.status !== 'approved' || signer.view_only) {
+      throw new HttpError(403, 'not_writer', 'by must be an approved writer in the order');
+    }
+    if (!(await verify(String(signer.sign_pub), 'mmcc v1 move-order\n' + o, s))) throw new HttpError(401, 'bad_signature');
+    return { order: ord, h: await sha256Hex(o), o, s, gkp, pwp };
+  }
+
+  private static sameKdf(stored: unknown, order: Row): boolean {
+    return field(stored, 'alg') === order.alg && phpInt(field(stored, 'iter') ?? 0) === order.iter
+      && field(stored, 'salt') === order.salt;
+  }
+
+  /**
+   * The approval chain rule (§11.2): one creator (approved_by null, a writer), every other device approved by
+   * a writer in the list, or by its own predecessor (a rotated row that names it) with the same view-only flag.
+   */
+  private static async checkChain(group: string, devs: Row[]): Promise<void> {
+    const byId = new Map<string, Row>();
+    for (const d of devs) {
+      if ((await deviceIdOf(String(d.sign_pub))) !== d.id) {
+        throw new HttpError(400, 'bad_chain', 'device id does not match its key: ' + d.id);
+      }
+      byId.set(String(d.id), d);
+    }
+    let creators = 0;
+    for (const d of devs) {
+      if (d.status === 'rotated' && !byId.has(String(field(d, 'replaced_by') ?? ''))) {
+        throw new HttpError(400, 'bad_chain', 'rotated device without its new key: ' + d.id);
+      }
+      const approvedBy = field(d, 'approved_by');
+      if (approvedBy === null) {
+        creators++;
+        if (d.view_only) throw new HttpError(400, 'bad_chain', 'creator is view-only');
+        continue;
+      }
+      const ap = byId.get(String(approvedBy));
+      if (ap === undefined || field(d, 'approval') === null) {
+        throw new HttpError(400, 'bad_chain', 'approver missing for ' + d.id);
+      }
+      const predecessor = ap.status === 'rotated' && field(ap, 'replaced_by') === d.id && ap.view_only === d.view_only;
+      if (ap.view_only && !predecessor) throw new HttpError(400, 'bad_chain', 'approver is view-only for ' + d.id);
+      const msg = 'mmcc v1 approve\n' + group + '\n' + d.id + '\n' + (d.view_only ? '1' : '0');
+      if (!(await verify(String(ap.sign_pub), msg, String(d.approval)))) {
+        throw new HttpError(400, 'bad_chain', 'approval does not verify for ' + d.id);
+      }
+    }
+    if (creators !== 1) throw new HttpError(400, 'bad_chain', 'exactly one creator expected');
+  }
+
+  /** A group's approved, revoked and rotated rows (devices and retired_devices), as the order lists them. */
+  private async orderRows(gid: string): Promise<Row[]> {
+    const rows = await this.all(
+      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created FROM devices
+       WHERE group_id = ? AND status IN ('approved', 'revoked', 'rotated')
+       UNION ALL
+       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created FROM retired_devices
+       WHERE group_id = ? ORDER BY created, id`,
+      gid, gid,
+    );
+    for (const r of rows) {
+      r.view_only = Number(r.view_only) === 1;
+      r.created = Number(r.created);
+    }
+    return rows;
+  }
+
+  private static sameDevice(a: Row, b: Row): boolean {
+    for (const k of ['id', 'sign_pub', 'dh_pub', 'name', 'status', 'approved_by', 'approval', 'replaced_by']) {
+      if (field(a, k) !== field(b, k)) return false;
+    }
+    return a.view_only === b.view_only && Number(a.created) === Number(b.created);
+  }
+
+  private async moveRow(h: string, role: 'in' | 'out'): Promise<Row | null> {
+    return this.one('SELECT * FROM moves WHERE order_hash = ? AND role = ?', h, role);
+  }
+
+  /** The freeze ends on time: a moving_out move past its expiry counts as aborted on any request that finds it. */
+  private async liveMoveOut(gid: string): Promise<Row | null> {
+    const m = await this.one("SELECT * FROM moves WHERE group_id = ? AND role = 'out' AND state = 'prepared'", gid);
+    if (m === null) {
+      await this.run("UPDATE sync_groups SET state = 'active' WHERE id = ? AND state = 'moving_out'", gid);
+      return null;
+    }
+    if (Number(m.expires) <= this.now) {
+      await this.db.batch([
+        this.db.prepare("UPDATE moves SET state = 'expired', updated = ? WHERE order_hash = ? AND role = 'out' AND state = 'prepared'")
+          .bind(this.now, m.order_hash),
+        this.db.prepare("UPDATE sync_groups SET state = 'active' WHERE id = ? AND state = 'moving_out'").bind(gid),
+      ]);
+      return null;
+    }
+    return m;
+  }
+
+  /** 409 group_moving while the group is frozen for a move (uploads, pairing, revoke, rotation, epoch, backup). */
+  private requireNotMoving(): void {
+    if ((this.dev.group_state ?? 'active') === 'moving_out') {
+      throw new HttpError(409, 'group_moving', 'the group is moving to another server');
+    }
+  }
+
+  // ---- old server
+
+  private async movePrepareOut(input: Json): Promise<Result> {
+    this.requireWriter();
+    const { spki: pub } = await this.requireMove();
+    const w = await this.wireOrder(input);
+    const order = w.order;
+    const gid = String(this.dev.group_id);
+    const prev = await this.moveRow(w.h, 'out');
+    if (prev !== null) {
+      if (prev.state === 'prepared' || prev.state === 'committed') return { receipt: JSON.parse(String(prev.receipt_prepared)) };
+      throw new HttpError(409, 'move_' + prev.state);
+    }
+    if (order.by !== this.dev.id) throw new HttpError(403, 'wrong_sender', 'by must be the calling device');
+    if (order.group !== gid) throw new HttpError(409, 'wrong_group');
+    const from = order.from as Row;
+    if (from.url !== this.publicUrl() || from.sign_pub !== pub) {
+      throw new HttpError(409, 'wrong_server', 'the order names another server as from');
+    }
+    if (this.now >= Number(order.expires)) throw new HttpError(409, 'move_expired');
+    let g = await this.group(gid);
+    if (g.state === 'moving_out') {
+      const live = await this.liveMoveOut(gid);
+      if (live !== null) throw new HttpError(409, 'move_in_progress', String(live.order_hash));
+      g = await this.group(gid);
+    }
+    if (g.state !== 'active') throw new HttpError(409, 'group_not_active');
+    if (order.epoch !== Number(g.epoch) || !App.sameKdf(App.kdfOut(g), order.kdf as Row)) {
+      throw new HttpError(409, 'order_mismatch', 'epoch or kdf differs from this server');
+    }
+    const mine = await this.orderRows(gid);
+    const theirs = new Map(App.orderDevices(order).map((d) => [String(d.id), d]));
+    let same = mine.length === theirs.size;
+    for (const r of mine) {
+      const t = theirs.get(String(r.id));
+      same = same && t !== undefined && App.sameDevice(r, t);
+    }
+    if (!same) throw new HttpError(409, 'order_mismatch', 'device list differs from this server');
+    const receipt = await this.receipt(w.h, gid, 'prepared-out');
+    const pending = await this.one(
+      "SELECT COUNT(*) AS n FROM pairings WHERE group_id = ? AND status IN ('open', 'joined') AND new_device_id IS NOT NULL", gid,
+    );
+    await this.db.batch([
+      this.db.prepare("UPDATE sync_groups SET state = 'moving_out' WHERE id = ?").bind(gid),
+      this.db.prepare("UPDATE pairings SET status = 'cancelled' WHERE group_id = ? AND status IN ('open', 'joined')").bind(gid),
+      this.db.prepare("DELETE FROM devices WHERE group_id = ? AND status = 'pending'").bind(gid),
+      this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, state, expires, receipt_prepared, created, updated)
+                       VALUES (?, 'out', ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
+        .bind(w.h, gid, w.o, w.s, w.gkp, w.pwp, Number(order.expires), phpJson(receipt), this.now, this.now),
+    ]);
+    return { receipt, cancelled_pairings: Number(pending?.n ?? 0) };
+  }
+
+  /** Repeat of a commit that already happened: the caller's token is gone, new's prepared-in receipt proves the caller. */
+  private async moveCommitRepeat(input: Json): Promise<Result | null> {
+    const h = field(input, 'order');
+    if (typeof h !== 'string' || !HEX64.test(h)) return null;
+    const m = await this.moveRow(h, 'out');
+    if (m === null || m.state !== 'committed') return null;
+    await this.peerReceipt(field(input, 'peer'), JSON.parse(String(m.order_text)), 'to', h, 'prepared-in');
+    return { receipt: JSON.parse(String(m.receipt_final)) };
+  }
+
+  private async moveCommitOut(input: Json): Promise<Result> {
+    this.requireWriter();
+    await this.requireMove();
+    const h = this.str(input, 'order', HEX64);
+    const m = await this.moveRow(h, 'out');
+    if (m === null || m.group_id !== this.dev.group_id) throw new HttpError(404, 'no_move');
+    const order = JSON.parse(String(m.order_text)) as Row;
+    const peer = field(input, 'peer');
+    await this.peerReceipt(peer, order, 'to', h, 'prepared-in');
+    if (m.state === 'committed') return { receipt: JSON.parse(String(m.receipt_final)) };
+    if (m.state !== 'prepared' || (await this.liveMoveOut(String(m.group_id))) === null) {
+      throw new HttpError(409, 'move_' + (m.state === 'prepared' ? 'expired' : String(m.state)));
+    }
+    const gid = String(m.group_id);
+    const resync = (await this.all(
+      `SELECT DISTINCT d.id FROM devices d JOIN deliveries x ON x.device_id = d.id AND x.acked IS NULL
+       WHERE d.group_id = ? AND d.status = 'approved' ORDER BY d.id`, gid,
+    )).map((r) => String(r.id));
+    let backup: Row | null = null;
+    const bk = await this.one('SELECT * FROM backups WHERE group_id = ?', gid);
+    if (bk !== null) {
+      const raw = unb64u(String(bk.blob_enc));
+      const blob = await gcmOpen(this.serverKey(), raw, gid);
+      if (blob === null) throw new HttpError(500, 'backup_unreadable');
+      backup = { token_hash: bk.token_hash, blob: new TextDecoder().decode(blob) };
+    }
+    const receipt = await this.receipt(h, gid, 'committed-out', { resync, backup });
+    const ofGroup = 'SELECT id FROM devices WHERE group_id = ?';
+    const res = await this.db.batch([
+      this.db.prepare('DELETE FROM deliveries WHERE pid IN (SELECT pid FROM packets WHERE group_id = ?)').bind(gid),
+      this.db.prepare('DELETE FROM packets WHERE group_id = ? RETURNING env_key').bind(gid),
+      this.db.prepare(`DELETE FROM tokens WHERE device_id IN (${ofGroup})`).bind(gid),
+      this.db.prepare(`DELETE FROM challenges WHERE device_id IN (${ofGroup})`).bind(gid),
+      this.db.prepare(`DELETE FROM deliveries WHERE device_id IN (${ofGroup})`).bind(gid),
+      this.db.prepare('DELETE FROM pairings WHERE group_id = ?').bind(gid),
+      this.db.prepare('DELETE FROM backups WHERE group_id = ?').bind(gid),
+      this.db.prepare('DELETE FROM devices WHERE group_id = ?').bind(gid),
+      this.db.prepare('DELETE FROM retired_devices WHERE group_id = ?').bind(gid),
+      this.db.prepare('DELETE FROM sync_groups WHERE id = ?').bind(gid),
+      this.db.prepare('INSERT OR IGNORE INTO moved_devices (device_id, order_hash) SELECT value, ? FROM json_each(?)')
+        .bind(h, JSON.stringify(App.orderDevices(order).map((d) => d.id))),
+      this.db.prepare("UPDATE moves SET state = 'committed', receipt_final = ?, peer_receipt = ?, resync = ?, updated = ? WHERE order_hash = ? AND role = 'out'")
+        .bind(phpJson(receipt), phpJson(peer), JSON.stringify(resync), this.now, h),
+    ]);
+    // The packet bodies kept in R2, as dropPackets() does.
+    const keys = (res[1].results as Row[]).map((r) => r.env_key).filter((k): k is string => typeof k === 'string');
+    for (let i = 0; i < keys.length; i += 1000) await this.env.PACKETS.delete(keys.slice(i, i + 1000));
+    return { receipt };
+  }
+
+  private async moveAbortOut(input: Json): Promise<Result> {
+    this.requireWriter();
+    const h = this.str(input, 'order', HEX64);
+    const m = await this.moveRow(h, 'out');
+    if (m === null || m.group_id !== this.dev.group_id) throw new HttpError(404, 'no_move');
+    if (m.state === 'committed') throw new HttpError(409, 'move_committed');
+    if (m.state === 'prepared') {
+      await this.db.batch([
+        this.db.prepare("UPDATE moves SET state = 'aborted', updated = ? WHERE order_hash = ? AND role = 'out'").bind(this.now, h),
+        this.db.prepare("UPDATE sync_groups SET state = 'active' WHERE id = ? AND state = 'moving_out'").bind(m.group_id),
+      ]);
+    }
+    return { ok: true };
+  }
+
+  /** Signed request by a writer in the stored order: take the group back after the new server abandoned it. */
+  private async moveRevertOut(p: Row): Promise<Result> {
+    await this.requireMove();
+    const h = this.str(p, 'order', HEX64);
+    const m = await this.moveRow(h, 'out');
+    if (m === null) throw new HttpError(404, 'no_move');
+    const order = JSON.parse(String(m.order_text)) as Row;
+    const caller = p.device as Row;
+    let me: Row | null = null;
+    for (const d of App.orderDevices(order)) if (d.id === caller.id) me = d;
+    if (me === null || me.sign_pub !== caller.sign_pub || me.status !== 'approved' || me.view_only) throw new HttpError(403, 'not_writer');
+    await this.peerReceipt(field(p, 'peer'), order, 'to', h, 'abandoned-in');
+    if (m.state === 'reverted') return { receipt: JSON.parse(String(m.receipt_revert)) };
+    if (m.state !== 'committed') throw new HttpError(409, 'move_' + m.state);
+    const gid = String(order.group);
+    if ((await this.one('SELECT id FROM sync_groups WHERE id = ?', gid)) !== null) throw new HttpError(409, 'group_exists');
+    const approved = App.orderDevices(order).filter((d) => d.status === 'approved').map((d) => String(d.id));
+    const taken = new Set((await this.all('SELECT id FROM devices WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(approved)))
+      .map((r) => String(r.id)));
+    const first = approved.find((id) => taken.has(id));
+    if (first !== undefined) throw new HttpError(409, 'device_exists', first);
+    const receipt = await this.receipt(h, gid, 'reverted-out', { resync: approved });
+    await this.db.batch([
+      this.db.prepare("INSERT INTO sync_groups (id, epoch, kdf, created, state) VALUES (?, ?, ?, ?, 'active')")
+        .bind(gid, order.epoch, phpJson(order.kdf), this.now),
+      ...(await this.insertOrderDevices(gid, App.orderDevices(order), true, true)),
+      this.db.prepare('DELETE FROM moved_devices WHERE order_hash = ?').bind(h),
+      this.db.prepare("UPDATE moves SET state = 'reverted', receipt_revert = ?, updated = ? WHERE order_hash = ? AND role = 'out'")
+        .bind(phpJson(receipt), this.now, h),
+    ]);
+    return { receipt };
+  }
+
+  /** Signed request by a device in a committed order: the move record (§11.1). */
+  private async moveLookup(p: Row): Promise<Result> {
+    await this.rateLimit('lookup-ip:' + this.ip, 10, 600000);
+    const gid = this.str(p, 'group', HEX32);
+    const rows = await this.all("SELECT * FROM moves WHERE group_id = ? AND role = 'out' AND state = 'committed' ORDER BY updated DESC", gid);
+    const caller = p.device as Row;
+    for (const m of rows) {
+      const order = JSON.parse(String(m.order_text)) as Row;
+      for (const d of App.orderDevices(order)) {
+        if (d.id === caller.id && d.sign_pub === caller.sign_pub) {
+          return { o: m.order_text, s: m.order_sig, gkp: m.gkp, pwp: m.pwp, committed: JSON.parse(String(m.receipt_final)) };
+        }
+      }
+    }
+    throw new HttpError(404, 'no_move');
+  }
+
+  /** True when this device id belongs to a group that moved away (auth/challenge answers 410). */
+  private async deviceMovedAway(id: string): Promise<boolean> {
+    return (await this.one(
+      `SELECT 1 AS x FROM moved_devices md JOIN moves m ON m.order_hash = md.order_hash AND m.role = 'out'
+       WHERE md.device_id = ? AND m.state = 'committed'`, id,
+    )) !== null;
+  }
+
+  // ---- new server
+
+  private async movePrepareIn(input: Json): Promise<Result> {
+    const { spki: pub } = await this.requireMove();
+    await this.rateLimit('move-in:' + this.ip, 10, 3600000);
+    const w = await this.wireOrder(input);
+    const order = w.order;
+    const h = w.h;
+    const gid = String(order.group);
+    const devs = App.orderDevices(order);
+    const prev = await this.moveRow(h, 'in');
+    if (prev !== null) {
+      if (prev.state === 'prepared' || prev.state === 'activated') return { receipt: JSON.parse(String(prev.receipt_prepared)) };
+      throw new HttpError(409, 'move_' + prev.state);
+    }
+    const to = order.to as Row;
+    if (to.url !== this.publicUrl() || to.sign_pub !== pub) throw new HttpError(409, 'wrong_server', 'the order names another server as to');
+    if (this.now >= Number(order.expires)) throw new HttpError(409, 'move_expired');
+    await App.checkChain(gid, devs);
+    let leftover = false;
+    const g = await this.one('SELECT * FROM sync_groups WHERE id = ?', gid);
+    if (g !== null) {
+      if (g.state !== 'importing' || !App.sameKdf(App.kdfOut(g), order.kdf as Row)) throw new HttpError(409, 'group_exists');
+      leftover = true;
+    }
+    const found = new Map((await this.all(
+      'SELECT id, group_id, sign_pub FROM devices WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(devs.map((d) => d.id)),
+    )).map((r) => [String(r.id), r]));
+    const clashes: Row[] = [];
+    const retired = new Set<string>();
+    for (const d of devs) {
+      const row = found.get(String(d.id));
+      if (row === undefined) continue;
+      const samePairing = leftover && row.group_id === gid && row.sign_pub === d.sign_pub;
+      if (samePairing) continue;
+      if (d.status !== 'approved') {
+        retired.add(String(d.id));
+        continue;
+      }
+      clashes.push({ id: d.id, reason: 'id_in_use' });
+    }
+    if (clashes.length > 0) throw new HttpError(409, 'device_exists', 'device ids already on this server', { clashes });
+    const receipt = await this.receipt(h, gid, 'prepared-in');
+    const stmts: D1PreparedStatement[] = [];
+    if (leftover) {
+      // An earlier attempt for this group is replaced: it can never activate now, so it gets its abandoned-in
+      // receipt, which the old server needs to revert that attempt if it had already committed it.
+      const replaced = await this.all("SELECT order_hash FROM moves WHERE group_id = ? AND role = 'in' AND state = 'prepared'", gid);
+      for (const r of replaced) {
+        const ab = await this.receipt(String(r.order_hash), gid, 'abandoned-in');
+        stmts.push(this.db.prepare("UPDATE moves SET state = 'abandoned', receipt_final = ?, updated = ? WHERE order_hash = ? AND role = 'in'")
+          .bind(phpJson(ab), this.now, r.order_hash));
+      }
+      stmts.push(...this.dropGroupRows(gid));
+    }
+    stmts.push(
+      this.db.prepare("INSERT INTO sync_groups (id, epoch, kdf, created, state) VALUES (?, ?, ?, ?, 'importing')")
+        .bind(gid, order.epoch, phpJson(order.kdf), this.now),
+      ...(await this.insertOrderDevices(gid, devs, retired, false)),
+      this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, state, expires, receipt_prepared, created, updated)
+                       VALUES (?, 'in', ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
+        .bind(h, gid, w.o, w.s, w.gkp, w.pwp, Number(order.expires), phpJson(receipt), this.now, this.now),
+    );
+    await this.db.batch(stmts);
+    return { receipt };
+  }
+
+  /**
+   * Statements that insert an order's devices. retired: ids to keep in retired_devices instead (true: every
+   * revoked or rotated id that is taken here). resync: approved devices wait for a full copy.
+   */
+  private async insertOrderDevices(gid: string, devs: Row[], retired: Set<string> | true, resync: boolean): Promise<D1PreparedStatement[]> {
+    let toRetired = retired;
+    if (toRetired === true) {
+      const notApproved = devs.filter((d) => d.status !== 'approved').map((d) => d.id);
+      toRetired = new Set(notApproved.length === 0 ? [] : (await this.all(
+        'SELECT id FROM devices WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(notApproved),
+      )).map((r) => String(r.id)));
+    }
+    const rows = devs.map((d) => {
+      const needs = resync && d.status === 'approved' ? 1 : 0;
+      return {
+        id: d.id, sign_pub: d.sign_pub, dh_pub: d.dh_pub, name: field(d, 'name'), status: d.status, view_only: d.view_only ? 1 : 0,
+        approved_by: field(d, 'approved_by'), approval: field(d, 'approval'), replaced_by: field(d, 'replaced_by'), created: d.created,
+        needs_resync: needs, resync_since: needs === 1 ? this.now : null,
+      };
+    });
+    const ret = rows.filter((r) => (toRetired as Set<string>).has(String(r.id)));
+    const live = rows.filter((r) => !(toRetired as Set<string>).has(String(r.id)));
+    const cols = (names: string[]) => names.map((n) => `json_extract(value, '$.${n}')`).join(', ');
+    const common = ['sign_pub', 'dh_pub', 'name', 'status', 'view_only', 'approved_by', 'approval', 'replaced_by', 'created'];
+    const out: D1PreparedStatement[] = [];
+    if (ret.length > 0) {
+      out.push(this.db.prepare(`REPLACE INTO retired_devices (id, group_id, ${common.join(', ')})
+                                SELECT json_extract(value, '$.id'), ?, ${cols(common)} FROM json_each(?)`).bind(gid, JSON.stringify(ret)));
+    }
+    if (live.length > 0) {
+      const more = [...common, 'needs_resync', 'resync_since'];
+      out.push(this.db.prepare(`INSERT INTO devices (id, group_id, ${more.join(', ')})
+                                SELECT json_extract(value, '$.id'), ?, ${cols(more)} FROM json_each(?)`).bind(gid, JSON.stringify(live)));
+    }
+    return out;
+  }
+
+  private dropGroupRows(gid: string): D1PreparedStatement[] {
+    return [
+      this.db.prepare('DELETE FROM devices WHERE group_id = ?').bind(gid),
+      this.db.prepare('DELETE FROM retired_devices WHERE group_id = ?').bind(gid),
+      this.db.prepare('DELETE FROM sync_groups WHERE id = ?').bind(gid),
+    ];
+  }
+
+  private async moveActivateIn(input: Json): Promise<Result> {
+    await this.requireMove();
+    const h = this.str(input, 'order', HEX64);
+    const m = await this.moveRow(h, 'in');
+    if (m === null) throw new HttpError(404, 'no_move');
+    const order = JSON.parse(String(m.order_text)) as Row;
+    const peer = field(input, 'peer');
+    const f = await this.peerReceipt(peer, order, 'from', h, 'committed-out');
+    if (m.state === 'activated') return { receipt: JSON.parse(String(m.receipt_final)) };
+    if (m.state !== 'prepared') throw new HttpError(409, 'move_' + m.state);
+    const gid = String(m.group_id);
+    const rs = field(f, 'resync');
+    const resync = (isArr(rs) ? values(rs) : []).filter((x): x is string => typeof x === 'string' && HEX32.test(x));
+    const backup = field(f, 'backup');
+    const receipt = await this.receipt(h, gid, 'activated-in');
+    const stmts: D1PreparedStatement[] = [
+      this.db.prepare("UPDATE sync_groups SET state = 'active' WHERE id = ? AND state = 'importing'").bind(gid),
+      this.db.prepare("UPDATE devices SET needs_resync = 1, resync_since = ? WHERE group_id = ? AND status = 'approved' AND id IN (SELECT value FROM json_each(?))")
+        .bind(this.now, gid, JSON.stringify(resync)),
+    ];
+    const blob = field(backup, 'blob');
+    const tokenHash = field(backup, 'token_hash');
+    if (isArr(backup) && typeof blob === 'string' && typeof tokenHash === 'string' && HEX64.test(tokenHash)) {
+      const enc = b64u(await gcmSeal(this.serverKey(), utf8(blob), gid, randomBytes(12)));
+      stmts.push(this.db.prepare('REPLACE INTO backups (group_id, token_hash, blob_enc, updated) VALUES (?, ?, ?, ?)').bind(gid, tokenHash, enc, this.now));
+    }
+    stmts.push(this.db.prepare("UPDATE moves SET state = 'activated', receipt_final = ?, peer_receipt = ?, resync = ?, updated = ? WHERE order_hash = ? AND role = 'in'")
+      .bind(phpJson(receipt), phpJson(peer), JSON.stringify(resync), this.now, h));
+    await this.db.batch(stmts);
+    return { receipt };
+  }
+
+  private async moveAbandonIn(input: Json): Promise<Result> {
+    await this.requireMove();
+    const h = this.str(input, 'order', HEX64);
+    const s = this.str(input, 's', B64U);
+    const m = await this.moveRow(h, 'in');
+    if (m === null) throw new HttpError(404, 'no_move');
+    const order = JSON.parse(String(m.order_text)) as Row;
+    let ok = false;
+    for (const d of App.orderDevices(order)) {
+      if (d.status === 'approved' && !d.view_only && (await verify(String(d.sign_pub), 'mmcc v1 move-abandon\n' + h, s))) {
+        ok = true;
+        break;
+      }
+    }
+    if (!ok) throw new HttpError(401, 'bad_signature');
+    if (m.state === 'abandoned') return { receipt: JSON.parse(String(m.receipt_final)) };
+    if (m.state !== 'prepared') throw new HttpError(409, 'move_' + m.state);
+    return { receipt: await this.abandonIn(m) };
+  }
+
+  private async abandonIn(m: Row): Promise<Row> {
+    const gid = String(m.group_id);
+    const receipt = await this.receipt(String(m.order_hash), gid, 'abandoned-in');
+    const importing = "EXISTS (SELECT 1 FROM sync_groups WHERE id = ? AND state = 'importing')";
+    await this.db.batch([
+      this.db.prepare(`DELETE FROM devices WHERE group_id = ? AND ${importing}`).bind(gid, gid),
+      this.db.prepare(`DELETE FROM retired_devices WHERE group_id = ? AND ${importing}`).bind(gid, gid),
+      this.db.prepare("DELETE FROM sync_groups WHERE id = ? AND state = 'importing'").bind(gid),
+      this.db.prepare("UPDATE moves SET state = 'abandoned', receipt_final = ?, updated = ? WHERE order_hash = ? AND role = 'in'")
+        .bind(phpJson(receipt), this.now, m.order_hash),
+    ]);
+    return receipt;
+  }
+
+  // ---- key rotation (§11.5)
+
+  private async rotateRequest(id: string, input: Json): Promise<Result> {
+    this.requireWriter();
+    this.requireNotMoving();
+    const created = this.int(input, 'created', 1);
+    const s = this.str(input, 's', B64U);
+    if (created > this.now + 300000 || this.now - created > ROTATE_MAX_AGE_MS) throw new HttpError(400, 'stale_request');
+    const gid = String(this.dev.group_id);
+    const t = await this.one("SELECT id FROM devices WHERE id = ? AND group_id = ? AND status = 'approved'", id, gid);
+    if (t === null) throw new HttpError(404, 'no_device');
+    if (!(await verify(String(this.dev.sign_pub), 'mmcc v1 rotate-request\n' + gid + '\n' + id + '\n' + created, s))) {
+      throw new HttpError(400, 'bad_signature');
+    }
+    const req = { by: this.dev.id, created, s };
+    await this.run('UPDATE devices SET rotate_request = ? WHERE id = ?', JSON.stringify(req), id);
+    return { ok: true };
+  }
+
+  private async rotate(input: Json): Promise<Result> {
+    this.requireNotMoving();
+    if ((this.dev.group_state ?? 'active') !== 'active') throw new HttpError(409, 'group_not_active');
+    const old = this.dev;
+    const gid = String(old.group_id);
+    const pub = this.str(input, 'sign_pub', B64U);
+    const dh = this.str(input, 'dh_pub', B64U);
+    await importP256(pub);
+    await importP256(dh);
+    const name = field(input, 'name') !== null ? this.str(input, 'name', B64U) : null;
+    const approval = this.str(input, 'approval', B64U);
+    const proof = this.str(input, 'proof', B64U);
+    const nw = await deviceIdOf(pub);
+    const vo = Number(old.view_only) === 1 ? '1' : '0';
+    if (!(await verify(String(old.sign_pub), 'mmcc v1 approve\n' + gid + '\n' + nw + '\n' + vo, approval))) {
+      throw new HttpError(400, 'bad_approval');
+    }
+    if (!(await verify(pub, 'mmcc v1 rotate\n' + gid + '\n' + old.id + '\n' + nw, proof))) throw new HttpError(400, 'bad_signature', 'proof');
+    if ((await this.one('SELECT id FROM devices WHERE id = ? UNION ALL SELECT id FROM retired_devices WHERE id = ?', nw, nw)) !== null) {
+      throw new HttpError(409, 'device_exists');
+    }
+    await this.db.batch([
+      this.db.prepare(`INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created)
+                       VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?)`)
+        .bind(nw, gid, pub, dh, name, Number(old.view_only), old.id, approval, Number(old.needs_resync), old.resync_since, this.now),
+      this.db.prepare("UPDATE devices SET status = 'rotated', replaced_by = ?, rotate_request = NULL WHERE id = ?").bind(nw, old.id),
+      this.db.prepare('UPDATE deliveries SET device_id = ? WHERE device_id = ? AND acked IS NULL').bind(nw, old.id),
+      this.db.prepare('DELETE FROM deliveries WHERE device_id = ?').bind(old.id),
+      this.db.prepare('DELETE FROM tokens WHERE device_id = ?').bind(old.id),
+      this.db.prepare('DELETE FROM challenges WHERE device_id = ?').bind(old.id),
+      this.db.prepare("UPDATE pairings SET status = 'cancelled' WHERE approver_id = ? AND status IN ('open', 'joined')").bind(old.id),
+    ]);
+    return { ok: true, device: nw };
+  }
+
+  /** Cron part of the move (PHP Move::moveCleanup()). */
+  private async moveCleanup(): Promise<Record<string, number>> {
+    // Every expired freeze at once; the same as liveMoveOut() for each group, as PHP does.
+    const exp = await this.db.batch([
+      this.db.prepare(`UPDATE sync_groups SET state = 'active' WHERE state = 'moving_out'
+                       AND id IN (SELECT group_id FROM moves WHERE role = 'out' AND state = 'prepared' AND expires <= ?)`).bind(this.now),
+      this.db.prepare("UPDATE moves SET state = 'expired', updated = ? WHERE role = 'out' AND state = 'prepared' AND expires <= ?").bind(this.now, this.now),
+    ]);
+    const stale = await this.all("SELECT * FROM moves WHERE role = 'in' AND state = 'prepared' AND expires < ?", this.now - MOVE_ABANDON_MS);
+    let abandoned = 0;
+    if (stale.length > 0 && (await this.moveKey()) !== null) {
+      for (const m of stale) {
+        await this.abandonIn(m);
+        abandoned++;
+      }
+    }
+    const old = (await this.all("SELECT order_hash FROM moves WHERE state <> 'prepared' AND updated < ?", this.now - MOVE_KEEP_MS))
+      .map((r) => String(r.order_hash));
+    for (let i = 0; i < old.length; i += 500) {
+      const chunk = JSON.stringify(old.slice(i, i + 500));
+      await this.db.batch([
+        this.db.prepare('DELETE FROM moved_devices WHERE order_hash IN (SELECT value FROM json_each(?))').bind(chunk),
+        this.db.prepare("DELETE FROM moves WHERE order_hash IN (SELECT value FROM json_each(?)) AND state <> 'prepared'").bind(chunk),
+      ]);
+    }
+    return { moves_expired: exp[1].meta.changes ?? 0, moves_abandoned: abandoned, moves_deleted: old.length };
   }
 
   // ---------------------------------------------------------------- maintenance
@@ -735,7 +1476,7 @@ export class App {
       await this.dropPackets(chunk);
     }
     await this.run('DELETE FROM rate_limits WHERE window_start < ?', this.now - DAY);
-    return { challenges: c, tokens: t, pairings: expiredPairings.length, packets: old.length };
+    return { challenges: c, tokens: t, pairings: expiredPairings.length, packets: old.length, ...(await this.moveCleanup()) };
   }
 
   /**

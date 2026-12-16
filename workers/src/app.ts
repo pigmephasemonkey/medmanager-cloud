@@ -12,7 +12,9 @@ const DAY = 86400000;
 const RETENTION_MS = 60 * DAY;
 const MAX_PACKET_BYTES = 5 * 1024 * 1024;
 const GROUP_QUOTA_BYTES = 500 * 1024 * 1024;
-const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey'];
+const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey', 'request'];
+// a request for missing pictures or records (§3.4): small, and the one kind a view-only device may send
+const MAX_REQUEST_BYTES = 64 * 1024;
 /** Envelopes up to this size live in the D1 row; bigger ones go to R2 (a D1 row holds at most 2 MB). */
 export const INLINE_ENV_BYTES = 1000000;
 /** packets/fetch reads inline envelopes from D1 in pieces of at most this many bytes (D1 results cap at 50 MB). */
@@ -541,7 +543,11 @@ export class App {
     if (this.str(hdr, 'group', HEX32) !== dev.group_id || this.str(hdr, 'sender', HEX32) !== dev.id) {
       throw new HttpError(403, 'wrong_sender');
     }
-    this.requireWriter();
+    if (kind === 'request') {
+      if (body.length > MAX_REQUEST_BYTES) throw new HttpError(413, 'too_large');
+    } else {
+      this.requireWriter();
+    }
     this.requireNotMoving();
     const seq = this.int(hdr, 'seq', 1);
     const pktId = this.str(hdr, 'id', HEX32);

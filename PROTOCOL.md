@@ -46,7 +46,7 @@ Header (parsed by the server, so it is plain JSON inside the string `h`):
  "id":"<packet id: 16 random bytes hex>","to":null,"created":1796900000000}
 ```
 
-- `kind`: `changes` | `snapshot` | `thumb` | `picture` | `rekey`.
+- `kind`: `changes` | `snapshot` | `thumb` | `picture` | `rekey` | `request` (§3.4).
 - `to`: `null` = every approved device of the group except the sender; or an array of device ids.
 - `seq`: per-sender counter, starts at 1, +1 per packet, never reused.
 - `thumb` and `picture` packets also carry `"pic":{"id":"<hex>","part":1,"parts":3}`.
@@ -100,6 +100,45 @@ String `"%013d-%05d-%s"`: wall-clock ms, counter, device id, e.g.
 `"1796900000000-00003-1f2e…"`. Compare as plain strings (ASCII order). On every local event:
 `wall = max(now, last.wall)`; counter = `last.counter + 1` if wall unchanged else 0. On receive:
 `last = max(last, received)`.
+
+### 3.4 Requests for missing pictures and records
+
+A device that knows it is missing something asks the group for it, and any device that has it sends it.
+This covers a picture whose packets never reached it (skipped, expired, or lost with a mailbox), and a
+record that its other records point to but that never arrived (kept parked, see below).
+
+A `request` packet goes to everyone (`to: null`), encrypted with `K_pkt` like `changes`. Body:
+`gzip( JSON )`:
+
+```json
+{"schema":14,"request":{"pictures":[{"id":"<pic id>","kind":"thumb"|"picture"}],
+                        "rows":[{"t":"medication"|"condition","k":["<id>"]}]}}
+```
+
+At most 200 pictures and 200 rows per packet; the server refuses a `request` packet over 64 KiB.
+
+Asking:
+- A thumbnail is missing when an image row has a `thumb_id` and an empty `thumb`; a full picture when it
+  has a `pic_id` and an empty `data`. A device that skips full pictures asks only for thumbnails.
+- A record is missing when a parked reference or parked row points to a `medication` or `condition` id
+  that isn't there. (A record that names another one not here yet doesn't fail its packet: a nullable
+  reference is cleared and kept in `sync_parked_ref`, a row that can't exist without it is kept whole in
+  `sync_parked_row` or, for a list, as `*list`; both go back once the record arrives.)
+- The device keeps what it found missing and when (local table `sync_request`: `kind` `thumb` | `picture` |
+  `row`, `ref`, `seen`, `asked`). It asks once an item has been missing for 10 minutes (pictures queued by a
+  sender usually arrive by then), then again only after 24 hours, so an item no device has is not asked for
+  on every sync. An item that has arrived is dropped from the table.
+
+Answering (devices that send, so not view-only ones):
+- A picture: if its bytes are here, queue it for the requester (`to: [requester]`), sent like any queued
+  picture (§3.2).
+- A record: if it is here, send its full `set` and its child lists (as in a snapshot) in a `changes`
+  packet to the requester. Records that aren't here are left out; nothing is sent for them.
+- Several devices may answer the same request. That is harmless: a picture part or a `set` applied twice
+  changes nothing.
+
+View-only devices may send `request` packets (they are the devices most likely to miss pictures), and
+receivers read requests from them. A view-only device doesn't answer requests.
 
 ## 4. Merge rules
 
@@ -328,8 +367,8 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
 | `POST /v1/admin/purge` | cron key | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
-| `POST /v1/packets` | token | Upload one envelope (max 5 MB). Send it with `Content-Type: application/octet-stream`: the host's firewall answers 413 to an `application/json` body over 1 MB |
-| `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
+| `POST /v1/packets` | token | Upload one envelope (max 5 MB; a `request` at most 64 KiB, and the only kind a view-only device may upload). Send it with `Content-Type: application/octet-stream`: the host's firewall answers 413 to an `application/json` body over 1 MB |
+| `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture,request&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
 | `POST /v1/packets/ack` | token | `{"pids":[...]}` |
 | `POST /v1/packets/skip` | token | `{"kinds":["picture","thumb"]}`: ack every waiting packet of those kinds without downloading |
 | `POST /v1/devices/self/resynced` | token | Clear the resync flag after applying a snapshot |
@@ -360,7 +399,8 @@ additionally encrypts `blob` at rest with its own key from its config file.
 - Every client can join, send and receive. Creating a group, approving, revoking and rekeying are
   optional per client: the KOReader plugin v1 only joins (it still receives `rekey` packets).
 - View-only devices: the server refuses their `changes`/`snapshot`/`thumb`/`picture`/`rekey` uploads,
-  and receivers ignore any change signed by a device whose approval says view-only.
+  and receivers ignore any change signed by a device whose approval says view-only. They may send
+  `request` packets (§3.4), which carry no changes.
 - Device keys and `GK` live in each client's own storage. On the KOReader plugin that is KOReader's
   settings file, which is plaintext on the e-reader: anyone with the e-reader in hand can read the
   group key. The e-reader's own lock/encryption is the only protection there. Revoke a lost e-reader

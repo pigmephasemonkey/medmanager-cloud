@@ -28,7 +28,9 @@ final class App
     private const RETENTION_MS = 60 * self::DAY;
     private const MAX_PACKET_BYTES = 5 * 1024 * 1024;
     private const GROUP_QUOTA_BYTES = 500 * 1024 * 1024;
-    private const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey'];
+    private const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey', 'request'];
+    // a request for missing pictures or records (§3.4): small, and the one kind a view-only device may send
+    private const MAX_REQUEST_BYTES = 64 * 1024;
 
     private PDO $db;
     private array $config;
@@ -669,7 +671,13 @@ final class App
         if ($this->str($hdr, 'group', self::HEX32) !== $dev['group_id'] || $this->str($hdr, 'sender', self::HEX32) !== $dev['id']) {
             throw new HttpError(403, 'wrong_sender');
         }
-        $this->requireWriter();
+        if ($kind === 'request') {
+            if (strlen($body) > self::MAX_REQUEST_BYTES) {
+                throw new HttpError(413, 'too_large');
+            }
+        } else {
+            $this->requireWriter();
+        }
         $this->requireNotMoving();
         $seq = $this->int($hdr, 'seq', 1);
         $pktId = $this->str($hdr, 'id', self::HEX32);

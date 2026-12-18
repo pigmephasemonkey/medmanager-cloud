@@ -50,6 +50,36 @@ const MOVE_ABANDON_MS = 30 * DAY; // new server abandons an import 30 days after
 const ROTATE_MAX_AGE_MS = 7 * DAY; // a rotate request is good for 7 days
 const MOVE_MAX_DEVICES = 500;
 
+// D1's free plan allows 100,000 rows written a day. Two things here used to write a row for nearly every request and
+// took about half of that on a quiet day (measured Dec 17 2026): the per-IP request counter and the device's last_seen.
+// The per-IP limit is only a brake on a flood, so it counts in this isolate's memory; the limits that guard codes and
+// sign-ins (chal:, join, backup, group-create, move) still count in D1, where every isolate sees them.
+const ipHits = new Map<string, { start: number; count: number }>();
+const IP_HITS_MAX_KEYS = 10000;
+/** last_seen is shown in the device list ("last seen"); writing it once in 5 minutes is plenty for that. */
+const LAST_SEEN_EVERY_MS = 300000;
+// The group quota check summed every packet of the group on each upload (2.6 million of the 5 million rows read a day
+// allowed on the free plan, Dec 17 2026). The sum is kept per isolate and measured again after 10 minutes, or at once
+// when the group could be near its quota.
+const groupUsed = new Map<string, { bytes: number; at: number }>();
+const GROUP_USED_TTL_MS = 600000;
+
+/** Counts a request from `ip` in this isolate; false when it is over `max` in the window. */
+export function ipAllowed(ip: string, now: number, max: number, windowMs: number): boolean {
+  const h = ipHits.get(ip);
+  if (h === undefined || now - h.start >= windowMs) {
+    if (h === undefined && ipHits.size >= IP_HITS_MAX_KEYS) {
+      for (const [k, v] of ipHits) if (now - v.start >= windowMs) ipHits.delete(k);
+      if (ipHits.size >= IP_HITS_MAX_KEYS) ipHits.clear();
+    }
+    ipHits.set(ip, { start: now, count: 1 });
+    return true;
+  }
+  if (h.count >= max) return false;
+  h.count++;
+  return true;
+}
+
 export interface Env {
   DB: D1Database;
   PACKETS: R2Bucket;
@@ -91,7 +121,8 @@ export class App {
       const pos = path.indexOf('/v1/');
       if (pos === -1) throw new HttpError(404, 'not_found');
       path = path.slice(pos);
-      await this.rateLimit('ip:' + ip, 3000, 60000); // clients upload pictures 4 at a time
+      // clients upload pictures 4 at a time; counted in memory, not in D1 (see ipAllowed)
+      if (!ipAllowed(ip, this.now, 3000, 60000)) throw new HttpError(429, 'rate_limited');
       if (Math.floor(Math.random() * 200) === 0) {
         this.waitUntil(new App(this.env, this.now).cleanup().catch((e) => console.error('mmcc cleanup', e)));
       }
@@ -256,7 +287,7 @@ export class App {
       row.group_state = 'active'; // the freeze ran out: the move counts as aborted
     }
     this.device = row;
-    if (row.last_seen === null || this.now - Number(row.last_seen) > 60000) {
+    if (row.last_seen === null || this.now - Number(row.last_seen) > LAST_SEEN_EVERY_MS) {
       await this.run('UPDATE devices SET last_seen = ? WHERE id = ?', this.now, row.id);
     }
   }
@@ -574,8 +605,14 @@ export class App {
     } else {
       throw new HttpError(400, 'bad_field', 'to');
     }
-    const used = Number((await this.one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', dev.group_id))?.s ?? 0);
-    if (used + body.length > GROUP_QUOTA_BYTES) throw new HttpError(507, 'quota');
+    const gid = String(dev.group_id);
+    let used = groupUsed.get(gid);
+    if (used === undefined || this.now - used.at >= GROUP_USED_TTL_MS || used.bytes + body.length > GROUP_QUOTA_BYTES * 0.8) {
+      const bytes = Number((await this.one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', gid))?.s ?? 0);
+      used = { bytes, at: this.now };
+      groupUsed.set(gid, used);
+    }
+    if (used.bytes + body.length > GROUP_QUOTA_BYTES) throw new HttpError(507, 'quota');
     if (recipients.length === 0) return { pid: null, recipients: 0 };
 
     let inline: string | null = text;
@@ -593,6 +630,7 @@ export class App {
         ...recipients.map((r) => this.db.prepare('INSERT INTO deliveries (pid, device_id) SELECT pid, ? FROM packets WHERE packet_id = ?').bind(r, pktId)),
       ]);
       pid = Number((res[0].results[0] as Row).pid);
+      used.bytes += body.length;
     } catch (e) {
       if (key !== null) await this.env.PACKETS.delete(key);
       if (/UNIQUE/i.test(String(e))) throw new HttpError(409, 'duplicate_packet');

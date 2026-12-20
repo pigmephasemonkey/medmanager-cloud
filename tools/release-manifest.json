@@ -1,0 +1,27 @@
+{
+  "_comment": "What goes into each release zip: [source in the repo, path in the zip]. A source ending in / is a folder (all files under it, from git HEAD). @@VERSION@@ in .php, .txt and .md files under wordpress/ is replaced with the version. Read by tools/Publish-CloudRelease.ps1 and tests/release/build.php.",
+  "php": {
+    "zip": "medmanager-cloud-php-{version}.zip",
+    "top": "medmanager-cloud-{version}",
+    "map": [
+      ["VERSION", "VERSION"],
+      ["README.md", "README.md"],
+      ["PROTOCOL.md", "PROTOCOL.md"],
+      ["src/", "src/"],
+      ["public/", "public/"],
+      ["bin/", "bin/"],
+      ["migrations/", "migrations/"]
+    ]
+  },
+  "wordpress": {
+    "zip": "medmanager-cloud-wordpress-{version}.zip",
+    "top": "medmanager-cloud",
+    "map": [
+      ["wordpress/medmanager-cloud/", ""],
+      ["VERSION", "server/VERSION"],
+      ["PROTOCOL.md", "server/PROTOCOL.md"],
+      ["src/", "server/src/"],
+      ["migrations/", "server/migrations/"]
+    ]
+  }
+}

@@ -324,6 +324,31 @@ let pid1;
   [st, r] = await admin('/v1/admin/purge', { group_prefix: g2.slice(0, 10) });
   check(r.packets_deleted === 22, 'purge removes the 22 big packets ' + JSON.stringify(r));
 
+  // Small and bigger packets mixed (on Workers, envelopes over 128 KiB are kept in R2 and the rest in D1):
+  // fetching while "more" is true gets every one, whole and in upload order.
+  const mixed = [];
+  for (let i = 0; i < 40; i++) {
+    const env = packet(p, g2, { kind: i % 3 === 0 ? 'picture' : 'changes', bodyBytes: i % 2 ? 150 * 1024 : 300 });
+    const [s, u] = await call('POST', '/v1/packets', env, p);
+    if (s === 200) mixed.push([u.pid, env]);
+  }
+  check(mixed.length === 40, 'upload 40 mixed packets');
+  const gotMixed = [];
+  calls = 0;
+  for (;;) {
+    [st, r] = await call('GET', '/v1/packets?limit=100', null, q2);
+    calls++;
+    if (st !== 200 || calls > 10) break;
+    gotMixed.push(...r.packets.map((x) => [x.pid, JSON.stringify(x.env)]));
+    if (!r.more) break;
+    await call('POST', '/v1/packets/ack', { pids: r.packets.map((x) => x.pid) }, q2);
+  }
+  check(JSON.stringify(gotMixed) === JSON.stringify(mixed), 'mixed sizes come back whole and in order (' + calls + ' calls)');
+  [st, r] = await call('GET', '/v1/packets?kinds=picture&limit=4', null, q1);
+  check(st === 200 && r.packets.length === 4 && r.more === true
+    && JSON.stringify(r.packets.map((x) => x.pid)) === JSON.stringify(mixed.filter((_, i) => i % 3 === 0).slice(0, 4).map((x) => x[0])), 'pictures 4 at a time, oldest first');
+  [st, r] = await admin('/v1/admin/purge', { group_prefix: g2.slice(0, 10) });
+  check(r.packets_deleted === 40, 'purge removes the mixed packets ' + JSON.stringify(r));
 }
 
 // ---- peek, device list rev, fetch order (PROTOCOL.md §7.3)

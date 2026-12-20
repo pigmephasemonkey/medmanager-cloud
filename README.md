@@ -11,7 +11,7 @@ test suite checks both:
 | Version | Runs on | Storage | Folder |
 | --- | --- | --- | --- |
 | PHP | Any web host with PHP 8 and MariaDB or MySQL (shared cPanel hosting, a VPS, a container) | MariaDB | `src/`, `public/`, `migrations/`, `bin/` |
-| TypeScript | Cloudflare Workers (the free plan works for a household, see below) | D1 (SQLite) for records, R2 for packets over 1 MB | `workers/` |
+| TypeScript | Cloudflare Workers (the free plan works for a household, see below) | D1 (SQLite) for records, R2 for packets over 128 KiB | `workers/` |
 
 Pick one. Devices paired on one server don't carry over to another: to move, point the app at
 the new server and pair the devices again.
@@ -133,8 +133,9 @@ likely first (Cloudflare's figures as of December 2026; check their pricing page
    around 20 ms for a 5 MB packet, so big photos may be refused on the free plan. The Workers Paid
    plan ($5 a month) raises the CPU limit.
 2. **50 subrequests per request** (every D1 query and R2 read counts). The server keeps each answer
-   inside that: packets over 1 MB are stored in R2, and one download answer carries at most 20 of
-   them, with `"more": true` for the rest.
+   inside that: packets over 128 KiB (pictures, snapshot parts, big change batches) are stored in R2,
+   and one download answer carries at most 20 of them and at most 30 reads in all (one D1 query per run
+   of smaller packets), with `"more": true` for the rest.
 3. **D1: 100,000 rows written and 5 million rows read per day, 5 GB in all, 500 MB per database.**
    Each upload writes a few rows (the packet and one row per receiving device). When a daily limit
    is reached, requests fail until midnight UTC.
@@ -149,19 +150,20 @@ small.
 
 The API, answers, error codes, limits and retention are the same. Where they differ:
 
-- **Packets over 1 MB** are stored in R2 on Workers and in the database on PHP. Clients see no
-  difference.
-- **Downloads:** Workers puts at most 20 packets over 1 MB in one `GET /v1/packets` answer and sets
-  `"more": true`; PHP returns up to `limit` packets of any size. A client that keeps fetching while
-  `more` is true gets the same packets in the same order from both.
-- **Caller address** for rate limits: PHP uses `REMOTE_ADDR`, Workers uses Cloudflare's
-  `CF-Connecting-IP`.
+- **Packets over 128 KiB** are stored in R2 on Workers and in the database on PHP. Clients see no
+  difference. (Packets stored before this limit was lowered stay where they are; both kinds are read
+  the same way.)
+- **Downloads:** Workers puts at most 20 packets over 128 KiB (and at most 30 reads) in one
+  `GET /v1/packets` answer and sets `"more": true`; PHP returns up to `limit` packets of any size. A
+  client that keeps fetching while `more` is true gets the same packets in the same order from both.
 - **Per-IP request brake:** Workers counts every request in memory; PHP counts, in the database,
   only requests that need no token and requests whose token is refused (a request with a good token
   writes no row).
 - **Migrations:** Workers checks them once per isolate; PHP checks them once per new set of migration
   files and writes a stamp file (`mmcc-migrated-<hash>` in PHP's temporary folder). Deleting the stamp
   makes the next request check again; a request that finds a table missing deletes it by itself.
+- **Caller address** for rate limits: PHP uses `REMOTE_ADDR`, Workers uses Cloudflare's
+  `CF-Connecting-IP`.
 - **Occasional cleanup** (1 request in 200): PHP runs it before answering, Workers runs it after
   the answer is sent.
 

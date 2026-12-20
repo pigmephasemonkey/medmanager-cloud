@@ -15,8 +15,12 @@ const GROUP_QUOTA_BYTES = 500 * 1024 * 1024;
 const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey', 'request'];
 // a request for missing pictures or records (§3.4): small, and the one kind a view-only device may send
 const MAX_REQUEST_BYTES = 64 * 1024;
-/** Envelopes up to this size live in the D1 row; bigger ones go to R2 (a D1 row holds at most 2 MB). */
-export const INLINE_ENV_BYTES = 1000000;
+/**
+ * Envelopes up to this size (128 KiB) live in the D1 row; bigger ones (pictures, snapshot parts, big change batches)
+ * go to R2. D1's free database limit (500 MB) is the same as the group quota, and a full database stops every write,
+ * sign-ins and acks included; R2 holds 10 GB free and passes bodies through with almost no CPU.
+ */
+export const INLINE_ENV_BYTES = 131072;
 /** packets/fetch reads inline envelopes from D1 in pieces of at most this many bytes (D1 results cap at 50 MB). */
 const FETCH_CHUNK_BYTES = 16 * 1024 * 1024;
 /**
@@ -24,6 +28,13 @@ const FETCH_CHUNK_BYTES = 16 * 1024 * 1024;
  * call ("more": true). Each R2 read counts toward the free plan's 50 subrequests per request.
  */
 export const MAX_R2_PER_FETCH = 20;
+/**
+ * At most this many envelope reads (R2 gets plus D1 queries for runs of inline envelopes) in one answer. With
+ * authentication, the list query and an occasional cleanup this keeps a fetch inside 50 subrequests even when
+ * inline and R2-stored packets alternate.
+ */
+const MAX_READS_PER_FETCH = 30;
+
 /**
  * Bearer token lifetime. Clients keep a token until shortly before it runs out, so each sign-in (challenge, token and
  * rate-limit rows, ~14 D1 rows) happens twice a day per device instead of every hour. Revoking a device or a move still
@@ -682,12 +693,33 @@ export class App {
     );
     let more = rows.length > limit;
     rows = rows.slice(0, limit);
-    // Keep the number of R2 reads per answer inside the free plan's subrequest budget.
-    let inR2 = 0;
-    const cut = rows.findIndex((r) => r.env_key !== null && ++inR2 > MAX_R2_PER_FETCH);
-    if (cut !== -1) {
-      rows = rows.slice(0, cut);
-      more = true;
+    // Plan the reads: one R2 get per R2-stored envelope, one D1 query per run of inline envelopes (up to
+    // FETCH_CHUNK_BYTES). Keep the R2 gets and all reads together inside the free plan's subrequest budget;
+    // the rest waits for the next call ("more": true).
+    const parts: ({ key: string; pid: number } | { pids: number[] })[] = [];
+    let r2Reads = 0;
+    let chunkBytes = 0;
+    for (const r of rows) {
+      const pid = Number(r.pid);
+      const last = parts[parts.length - 1];
+      if (r.env_key !== null) {
+        if (r2Reads + 1 > MAX_R2_PER_FETCH || parts.length + 1 > MAX_READS_PER_FETCH) {
+          more = true;
+          break;
+        }
+        r2Reads++;
+        parts.push({ key: String(r.env_key), pid });
+      } else if (last !== undefined && 'pids' in last && chunkBytes + Number(r.size) <= FETCH_CHUNK_BYTES) {
+        last.pids.push(pid);
+        chunkBytes += Number(r.size);
+      } else {
+        if (parts.length + 1 > MAX_READS_PER_FETCH) {
+          more = true;
+          break;
+        }
+        parts.push({ pids: [pid] });
+        chunkBytes = Number(r.size);
+      }
     }
     const resync = Number(this.dev.needs_resync) === 1;
 
@@ -700,20 +732,17 @@ export class App {
         try {
           ctl.enqueue(te.encode('{"packets":['));
           let first = true;
-          const emit = (pid: number, env: string) => {
+          const head = (pid: number) => {
             ctl.enqueue(te.encode((first ? '' : ',') + '{"pid":' + pid + ',"env":'));
-            ctl.enqueue(te.encode(env));
-            ctl.enqueue(te.encode('}'));
             first = false;
           };
-          let i = 0;
-          while (i < rows.length) {
-            if (rows[i].env_key !== null) {
-              const obj = await bucket.get(String(rows[i].env_key));
+          for (const part of parts) {
+            if ('key' in part) {
+              const obj = await bucket.get(part.key);
               // A packet deleted after the list was read is left out, as if it had gone first.
               // Pass the stored bytes straight through instead of reading them into a string (less CPU and memory).
               if (obj !== null) {
-                ctl.enqueue(te.encode((first ? '' : ',') + '{"pid":' + Number(rows[i].pid) + ',"env":'));
+                head(part.pid);
                 const reader = obj.body.getReader();
                 for (;;) {
                   const { done, value } = await reader.read();
@@ -721,24 +750,19 @@ export class App {
                   ctl.enqueue(value);
                 }
                 ctl.enqueue(te.encode('}'));
-                first = false;
               }
-              i++;
               continue;
             }
-            const chunk: number[] = [];
-            let bytes = 0;
-            while (i < rows.length && rows[i].env_key === null && (chunk.length === 0 || bytes + Number(rows[i].size) <= FETCH_CHUNK_BYTES)) {
-              chunk.push(Number(rows[i].pid));
-              bytes += Number(rows[i].size);
-              i++;
-            }
             const got = (await db.prepare('SELECT pid, env FROM packets WHERE pid IN (SELECT value FROM json_each(?))')
-              .bind(JSON.stringify(chunk)).all<{ pid: number; env: string }>()).results;
+              .bind(JSON.stringify(part.pids)).all<{ pid: number; env: string }>()).results;
             const byPid = new Map(got.map((r) => [Number(r.pid), r.env]));
-            for (const pid of chunk) {
+            for (const pid of part.pids) {
               const env = byPid.get(pid);
-              if (env != null) emit(pid, env);
+              if (env != null) {
+                head(pid);
+                ctl.enqueue(te.encode(env));
+                ctl.enqueue(te.encode('}'));
+              }
             }
           }
           ctl.enqueue(te.encode('],"more":' + more + ',"resync":' + resync + '}'));

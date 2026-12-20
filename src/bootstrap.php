@@ -10,13 +10,19 @@ require_once __DIR__ . '/App.php';
  * Config path: env MMCC_CONFIG, else ~/medmanager-cloud-config.php (two levels above the repo's parent).
  * The config returns an array: dsn, user, pass, server_key (base64url, 32 bytes), cron_key.
  */
-function config(): array
+function configPath(): string
 {
     $path = getenv('MMCC_CONFIG') ?: '';
     if ($path === '') {
         $home = getenv('HOME') ?: (function_exists('posix_getpwuid') ? (posix_getpwuid(posix_geteuid())['dir'] ?? '') : '');
         $path = rtrim((string) $home, '/') . '/medmanager-cloud-config.php';
     }
+    return $path;
+}
+
+function config(): array
+{
+    $path = configPath();
     if (!is_file($path)) {
         throw new \RuntimeException('config missing');
     }
@@ -27,6 +33,10 @@ function config(): array
     return $c;
 }
 
+/**
+ * Connects and brings the tables up to date. All times are BIGINT milliseconds set by the PHP code (no SQL time
+ * functions or TIMESTAMP columns), so the session time zone doesn't matter and isn't set.
+ */
 function connect(array $c): \PDO
 {
     $db = new \PDO($c['dsn'], $c['user'], $c['pass'], [
@@ -34,9 +44,22 @@ function connect(array $c): \PDO
         \PDO::ATTR_EMULATE_PREPARES => false,
         \PDO::ATTR_STRINGIFY_FETCHES => true,
     ]);
-    $db->exec("SET time_zone = '+00:00'");
-    App::migrate($db, dirname(__DIR__) . '/migrations');
+    App::migrateOnce($db, dirname(__DIR__) . '/migrations', migrationStamp($c));
     return $db;
+}
+
+/**
+ * Stamp file written after the migrations ran for this database and this set of migration files, so later requests
+ * skip the migration check (a DDL statement and a query on every request). Named for a hash of the config file, the
+ * database and the migration file names: a new migration, another database or another config checks again.
+ */
+function migrationStamp(array $c): string
+{
+    $files = array_map('basename', glob(dirname(__DIR__) . '/migrations/*.sql') ?: []);
+    sort($files);
+    $path = configPath();
+    $key = implode("\n", [realpath($path) ?: $path, (string) ($c['dsn'] ?? ''), (string) ($c['user'] ?? ''), ...$files]);
+    return rtrim(sys_get_temp_dir(), '/') . '/mmcc-migrated-' . hash('sha256', $key);
 }
 
 /** Serve one HTTP request from PHP's globals. */
@@ -76,6 +99,11 @@ function serve(): void
         [$status, $out] = $app->handle($_SERVER['REQUEST_METHOD'] ?? 'GET', $_SERVER['REQUEST_URI'] ?? '/', $body, $headers, $ip);
     } catch (\Throwable $e) {
         error_log('mmcc: ' . get_class($e) . ': ' . $e->getMessage());
+        // A missing table or column (a database emptied or restored after the stamp was written): check the
+        // migrations again on the next request.
+        if ($e instanceof \PDOException && in_array((string) $e->getCode(), ['42S02', '42S22'], true) && isset($c)) {
+            @unlink(migrationStamp($c));
+        }
         [$status, $out] = [500, ['error' => 'server_error', 'message' => 'internal error']];
     }
     http_response_code($status);

@@ -298,6 +298,50 @@ check($st === 200 && $r['expires'] === $now + 12 * 3600000, 'token expires after
 check(call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 3600001)[0] === 200, 'token still good after one hour');
 check(call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 12 * 3600000 + 1)[0] === 401, 'token ends after 12 hours');
 
+// ---- no per-IP row for requests with an accepted token; still one for open routes and refused tokens
+$ip = '10.77.0.1';
+$ipRows = fn(): int => (int) $db->query("SELECT COALESCE(SUM(count), 0) FROM rate_limits WHERE k = 'ip:$ip'")->fetchColumn();
+call('GET', '/v1/devices', null, $a, $ip);
+call('GET', '/v1/packets?peek=1', null, $a, $ip);
+check($ipRows() === 0, 'token requests write no per-IP row');
+call('GET', '/v1/ping', null, null, $ip);
+check($ipRows() === 1, 'open routes count per IP');
+$bad = new Dev();
+$bad->token = str_repeat('x', 30);
+check(call('GET', '/v1/devices', null, $bad, $ip)[0] === 401 && $ipRows() === 2, 'a refused token counts per IP');
+check(call('GET', '/v1/devices', null, null, $ip)[0] === 401 && $ipRows() === 3, 'a missing token counts per IP');
+
+// ---- rate limit: one statement, same rule (max per window, then a new window)
+$rl = new ReflectionMethod(App::class, 'rateLimit');
+$rl->setAccessible(true);
+$key = 'test:' . bin2hex(random_bytes(4));
+$tries = function (int $n, int $at) use ($rl, $key, $db, $config): array {
+    $out = [];
+    for ($i = 0; $i < $n; $i++) {
+        try {
+            $rl->invoke(new App($db, $config, $at), $key, 3, 60000);
+            $out[] = 'ok';
+        } catch (\MmCloud\HttpError $e) {
+            $out[] = $e->status;
+        }
+    }
+    return $out;
+};
+check($tries(5, $now) === ['ok', 'ok', 'ok', 429, 429], 'rate limit allows 3 then 429');
+check($tries(1, $now + 59999) === [429], 'rate limit holds for the window');
+check($tries(4, $now + 60000) === ['ok', 'ok', 'ok', 429], 'a new window starts after windowMs');
+check((int) $db->query("SELECT count FROM rate_limits WHERE k = '$key'")->fetchColumn() === 3, 'count stops at the limit');
+
+// ---- last_seen written at most every 5 minutes
+$seen = fn(): int => (int) $db->query("SELECT last_seen FROM devices WHERE id = '{$a->id}'")->fetchColumn();
+$db->exec("UPDATE devices SET last_seen = NULL WHERE id = '{$a->id}'");
+call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 1000);
+check($seen() === $now + 1000, 'last_seen written');
+call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 1000 + 299000);
+check($seen() === $now + 1000, 'last_seen not written again within 5 minutes');
+call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 1000 + 301000);
+check($seen() === $now + 302000, 'last_seen written after 5 minutes');
+
 // ---- peek and devices rev
 [$st, $r] = call('GET', '/v1/devices', null, $a);
 $rev = $r['rev'] ?? '';
@@ -329,6 +373,29 @@ check(array_column($r['packets'], 'pid') === [$pids[1], $pids[3]] && $r['more'] 
 check(array_column($r['packets'], 'pid') === $pids && $r['more'] === false, 'fetch all in pid order');
 check(call('POST', '/v1/packets/skip', ['kinds' => ['picture']], $b)[1]['skipped'] === 2, 'skip pictures');
 call('POST', '/v1/packets/ack', ['pids' => $pids], $b);
+
+// ---- migrations run once per stamp
+$mdir = sys_get_temp_dir() . '/mmcc-test-migrations-' . bin2hex(random_bytes(4));
+mkdir($mdir);
+file_put_contents("$mdir/900_probe.sql", "CREATE TABLE IF NOT EXISTS mmcc_probe (x INT)");
+$stamp = "$mdir/stamp";
+$probe = fn(): int => (int) $db->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'mmcc_probe'")->fetchColumn();
+$forget = function () use ($db): void {
+    $db->exec('DROP TABLE IF EXISTS mmcc_probe');
+    $db->exec("DELETE FROM schema_migrations WHERE name = '900_probe.sql'");
+};
+App::migrateOnce($db, $mdir, $stamp);
+check($probe() === 1 && is_file($stamp), 'migrateOnce runs the migrations and writes the stamp');
+$forget();
+App::migrateOnce($db, $mdir, $stamp);
+check($probe() === 0, 'with the stamp, the migration check is skipped');
+unlink($stamp);
+App::migrateOnce($db, $mdir, $stamp);
+check($probe() === 1, 'without the stamp, migrations are checked again');
+$forget();
+unlink($stamp);
+unlink("$mdir/900_probe.sql");
+rmdir($mdir);
 
 echo ($fails === 0 ? "OK" : "FAILED") . ": $checks checks, $fails failed\n";
 exit($fails === 0 ? 0 : 1);

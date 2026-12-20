@@ -36,6 +36,14 @@ final class App
      * instead of every hour. Revoking a device or a move still deletes its tokens at once.
      */
     private const TOKEN_MS = 12 * 3600000;
+    /** last_seen is shown in the device list ("last seen"); writing it once in 5 minutes is plenty for that. */
+    private const LAST_SEEN_EVERY_MS = 300000;
+    /**
+     * Routes that need no token. They keep the per-IP request brake; requests whose token is accepted skip it
+     * (one InnoDB write per request, on a row every device of a household shares).
+     */
+    private const OPEN_ROUTES = '#^(GET (ping|server)|POST (cron|admin/purge|auth/(challenge|token)|groups|pairing/join'
+        . '|pairing/[0-9a-f]{32}/status|backup/fetch|move/(prepare-in|activate-in|abandon-in|revert-out|lookup|commit-out)))$#D';
 
     private PDO $db;
     private array $config;
@@ -65,7 +73,10 @@ final class App
             }
             $path = substr($path, $pos);
             parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
-            $this->rateLimit('ip:' . $ip, 3000, 60000);   // clients upload pictures 4 at a time
+            $r = implode('/', array_slice(explode('/', trim($path, '/')), 1));
+            if (preg_match(self::OPEN_ROUTES, $method . ' ' . $r) === 1) {
+                $this->ipLimit();
+            }
             if (random_int(1, 200) === 1) {
                 $this->cleanup();
             }
@@ -300,17 +311,28 @@ final class App
         return $r === false ? null : $r;
     }
 
+    /**
+     * Counts one request for $key; 429 once $max requests were counted in the window. One statement, atomic:
+     * a new or expired window starts at 1, otherwise the count goes up until it reaches $max and then stays.
+     * MySQL reports 1 affected row for an insert, 2 for a changed row and 0 for an unchanged one (the connection
+     * does not set PDO::MYSQL_ATTR_FOUND_ROWS), so 0 means the limit was already reached.
+     */
     private function rateLimit(string $key, int $max, int $windowMs): void
     {
-        $row = $this->one('SELECT window_start, count FROM rate_limits WHERE k = ?', [$key]);
-        if ($row === null || $this->now - (int) $row['window_start'] >= $windowMs) {
-            $this->q('REPLACE INTO rate_limits (k, window_start, count) VALUES (?, ?, 1)', [$key, $this->now]);
-            return;
-        }
-        if ((int) $row['count'] >= $max) {
+        $cut = $this->now - $windowMs; // a window that started at or before this has ended
+        $n = $this->q('INSERT INTO rate_limits (k, window_start, count) VALUES (?, ?, 1)
+                       ON DUPLICATE KEY UPDATE count = IF(window_start <= ?, 1, IF(count >= ?, count, count + 1)),
+                                               window_start = IF(window_start <= ?, ?, window_start)',
+            [$key, $this->now, $cut, $max, $cut, $this->now])->rowCount();
+        if ($n === 0) {
             throw new HttpError(429, 'rate_limited');
         }
-        $this->q('UPDATE rate_limits SET count = count + 1 WHERE k = ?', [$key]);
+    }
+
+    /** Per-IP brake on a flood: routes without a token, and requests whose token is refused. */
+    private function ipLimit(): void
+    {
+        $this->rateLimit('ip:' . $this->ip, 3000, 60000); // clients upload pictures 4 at a time
     }
 
     private function requireCronKey(array $q, array $headers): void
@@ -326,6 +348,7 @@ final class App
     {
         $h = (string) ($headers['authorization'] ?? '');
         if (!preg_match('/^Bearer ([A-Za-z0-9_-]{20,100})$/', $h, $m)) {
+            $this->ipLimit();
             throw new HttpError(401, 'no_token');
         }
         $row = $this->one(
@@ -334,13 +357,14 @@ final class App
             [hash('sha256', $m[1]), $this->now]
         );
         if ($row === null || $row['status'] !== 'approved' || !in_array($row['group_state'], ['active', 'moving_out'], true)) {
+            $this->ipLimit();
             throw new HttpError(401, 'bad_token');
         }
         if ($row['group_state'] === 'moving_out' && $this->liveMoveOut($row['group_id']) === null) {
             $row['group_state'] = 'active'; // the freeze ran out: the move counts as aborted
         }
         $this->device = $row;
-        if ($row['last_seen'] === null || $this->now - (int) $row['last_seen'] > 60000) {
+        if ($row['last_seen'] === null || $this->now - (int) $row['last_seen'] > self::LAST_SEEN_EVERY_MS) {
             $this->q('UPDATE devices SET last_seen = ? WHERE id = ?', [$this->now, $row['id']]);
         }
     }
@@ -961,6 +985,24 @@ final class App
         }
         $devices = $this->q('SELECT id, status, approved_by IS NOT NULL AS joined, needs_resync, resync_since, last_seen FROM devices WHERE group_id = ? ORDER BY created', [$gid])->fetchAll(PDO::FETCH_ASSOC);
         return ['group' => $gid, 'packets_deleted' => count($pids), 'devices' => $devices];
+    }
+
+    /**
+     * migrate() unless $stamp exists; writes $stamp after a successful run. A stamp that can't be written only means
+     * the check runs again next time.
+     */
+    public static function migrateOnce(PDO $db, string $dir, string $stamp): void
+    {
+        if (is_file($stamp)) {
+            return;
+        }
+        self::migrate($db, $dir);
+        $tmp = $stamp . '.' . bin2hex(random_bytes(6));
+        if (@file_put_contents($tmp, (string) (int) (microtime(true) * 1000)) !== false) {
+            if (!@rename($tmp, $stamp)) {
+                @unlink($tmp);
+            }
+        }
     }
 
     public static function migrate(PDO $db, string $dir): void

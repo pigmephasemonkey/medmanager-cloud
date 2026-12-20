@@ -156,6 +156,12 @@ The API, answers, error codes, limits and retention are the same. Where they dif
   `more` is true gets the same packets in the same order from both.
 - **Caller address** for rate limits: PHP uses `REMOTE_ADDR`, Workers uses Cloudflare's
   `CF-Connecting-IP`.
+- **Per-IP request brake:** Workers counts every request in memory; PHP counts, in the database,
+  only requests that need no token and requests whose token is refused (a request with a good token
+  writes no row).
+- **Migrations:** Workers checks them once per isolate; PHP checks them once per new set of migration
+  files and writes a stamp file (`mmcc-migrated-<hash>` in PHP's temporary folder). Deleting the stamp
+  makes the next request check again; a request that finds a table missing deletes it by itself.
 - **Occasional cleanup** (1 request in 200): PHP runs it before answering, Workers runs it after
   the answer is sent.
 

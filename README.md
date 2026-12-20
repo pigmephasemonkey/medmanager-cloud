@@ -10,11 +10,191 @@ test suite checks both:
 
 | Version | Runs on | Storage | Folder |
 | --- | --- | --- | --- |
-| PHP | Any web host with PHP 8 and MariaDB or MySQL (shared cPanel hosting, a VPS, a container) | MariaDB | `src/`, `public/`, `migrations/`, `bin/` |
+| PHP | Any web host with PHP 8.1+ and MariaDB or MySQL (shared cPanel hosting, a VPS, a container) | MariaDB | `src/`, `public/`, `migrations/`, `bin/` |
 | TypeScript | Cloudflare Workers (the free plan works for a household, see below) | D1 (SQLite) for records, R2 for packets over 128 KiB | `workers/` |
 
 Pick one. Devices paired on one server don't carry over to another: to move, point the app at
 the new server and pair the devices again.
+
+## Install
+
+Four ways, from least to most hands-on. Each ends with a server address (for example
+`https://medmanager-cloud.you.workers.dev` or `https://example.com/mmcloud`) to enter in MedManager's Cloud Connect.
+
+| Route | For | Updates |
+| --- | --- | --- |
+| [1. Cloudflare Workers](#1-cloudflare-workers) | No server of your own; the free plan fits a household | Redeploy, or automatic with Workers Builds |
+| [2. cPanel installer](#2-cpanel-installer) | Shared cPanel hosting | Automatic, signed releases (cron) |
+| [3. WordPress plugin](#3-wordpress-plugin) | A WordPress site on Apache or LiteSpeed | WordPress's updater, signed releases |
+| [4. Manual or Git](#4-manual-or-git) | Any PHP host, a VPS, a container; the original cPanel Git deploy | `git pull` (or a new release zip) |
+
+### 1. Cloudflare Workers
+
+**Deploy button:** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/pigmephasemonkey/medmanager-cloud/tree/main/workers)
+
+1. Once per Cloudflare account, turn on R2: in the dashboard open **R2** and add the R2 subscription (its free tier
+   applies, see [Cloudflare free plan](#cloudflare-free-plan)). Without it the bucket can't be created.
+2. Select the button. Cloudflare makes a copy in a new repository in your GitHub (or GitLab) account, creates
+   the D1 database and R2 bucket named in `workers/wrangler.jsonc`, connects Workers Builds and deploys.
+3. The setup page asks for two secrets. Make each value with
+   `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` (or
+   `node -e 'console.log(require("crypto").randomBytes(32).toString("base64url"))'`):
+   - `SERVER_KEY`: encrypts stored recovery backups. **Keep a copy** (a password manager): without it they can't be opened.
+   - `CRON_KEY`: for the operator endpoints `POST /v1/cron` and `/v1/admin/purge`.
+4. Optional, to let groups move to or from this server (PROTOCOL.md §11): in the Worker's **Settings > Variables and
+   Secrets** add the secret `MOVE_KEY` (make it with the `node` command in [Deploy the Workers version](#deploy-the-workers-version))
+   and the secret `PUBLIC_URL` (the Worker's own address, no trailing `/`). As secrets, both survive later deploys.
+5. Check it: `node tests/api/smoke.mjs <the Worker's address>`.
+
+**Script:** from a copy of this repository, with Node.js 22.19 or later:
+
+```sh
+cd workers
+sh deploy.sh            # macOS, Linux
+deploy.cmd              # Windows
+```
+
+It runs `npm install`, `wrangler login` (if needed) and `wrangler deploy`; on the first install it makes `SERVER_KEY`,
+`CRON_KEY` and `MOVE_KEY` and pipes each straight into `wrangler secret put` without printing it, and saves one copy
+of `SERVER_KEY` to a file you choose (keep it safe, then delete it). It sets `PUBLIC_URL` from the address `wrangler
+deploy` prints (as a secret, so later plain deploys keep it), and finishes with `tests/api/smoke.mjs`. Running it again
+redeploys and keeps every secret. With your own domain: `sh deploy.sh --public-url https://sync.example.com`. Turn on
+R2 first (step 1 above).
+
+**Deploy from GitHub (Workers Builds):** fork this repository, then in the dashboard **Workers & Pages > Create
+application > Import a repository** (or, for an existing Worker, **Settings > Builds > Connect**), pick your fork,
+set **Root directory** to `workers`, keep the deploy command `npx wrangler deploy`. Each push to your fork's `main`
+deploys. The Worker's name in the dashboard must match `name` in `wrangler.jsonc` (`medmanager-cloud`). Set the secrets
+once in **Settings > Variables and Secrets** (or with `deploy.sh`); Builds never touches them.
+
+The tool stays wrangler (pinned in `workers/package.json`). Cloudflare's newer `cf` CLI can also deploy and manage
+Wrangler projects, but nothing here needs it. The step-by-step wrangler commands are in
+[Deploy the Workers version](#deploy-the-workers-version).
+
+### 2. cPanel installer
+
+1. Download [`mminstall.cpanel.php`](https://github.com/pigmephasemonkey/medmanager-cloud/releases/latest/download/mminstall.cpanel.php)
+   from the latest release and upload it (cPanel **File Manager**) to the folder of the site or subdomain that should
+   run the server, e.g. `public_html` or a subdomain's folder.
+2. In cPanel, **Security > Manage API Tokens > Create**: a name (e.g. `mminstall`) and an expiry date. Copy the token.
+3. Open `https://<your site>/mminstall.cpanel.php`, enter your cPanel user name and the token. Nothing happens before
+   cPanel accepts the token, and it is used for that run only (never written to disk).
+4. The installer checks PHP (8.1 or later; it can switch the site's version through MultiPHP) and the extensions
+   (`pdo_mysql`, `openssl`, `json`, `zip` or `phar`, `curl` or `allow_url_fopen`), and says how to turn on missing ones
+   (CloudLinux **Select PHP Version**, or ask the host). Choose **Install**. It:
+   - creates a database and a user with a 40-character random password through cPanel's API (with your account's
+     name prefix and length limits),
+   - downloads the latest release from GitHub and checks it (signature of `latest.json`, SHA-256 of the zip),
+   - installs it into `~/medmanager-cloud/releases/<version>/` and writes the site folder's `index.php` and
+     `.htaccess` (only `/v1/` is answered). If the folder already holds a website, it uses a subfolder
+     (`mmcloud` by default) and leaves the rest alone,
+   - writes the config `~/medmanager-cloud-config.php` (mode 0600) with new `server_key`, `cron_key`, `move_key` and
+     `public_url`, and shows `server_key` once: **keep a copy**,
+   - adds two cron jobs at random minutes: the hourly cleanup and the update check every 6 hours,
+   - checks `GET /v1/server`, shows the address for MedManager, and deletes itself.
+5. Revoke the API token (same cPanel page).
+
+Running the installer again repairs an install and keeps the config, keys and database. It uses cPanel's UAPI
+(`Mysql`, `LangPHP`, `DomainInfo`) and, for cron, API 2 (`Cron::add_line`), over `https://<server>:2083`; if a cron
+job can't be added, it prints the line to add under **Advanced > Cron Jobs**.
+
+### 3. WordPress plugin
+
+1. Download `medmanager-cloud-wordpress-<version>.zip` from the
+   [latest release](https://github.com/pigmephasemonkey/medmanager-cloud/releases/latest).
+2. **Plugins > Add New > Upload Plugin**, choose the zip, **Install**, **Activate**.
+3. **Settings > MedManager Cloud** shows the server address (`https://<site>/mmcloud`), whether it answers, and the
+   server key (keep a copy).
+
+On activation the plugin makes a real folder `/mmcloud/` (renameable) in the site root with its own `index.php`, which
+runs the plugin's bundled server code, and `.htaccess` (`RewriteBase /mmcloud/`, `index.php` and `v1/` only, everything
+else 404, Authorization header passed on). Apache and LiteSpeed use the deepest folder's rewrite rules and don't
+inherit WordPress's, so WordPress never loads for `/mmcloud/v1/*`. Deactivating removes the folder; deleting the
+plugin keeps the tables and the config unless **delete data** is ticked.
+
+- **Database:** WordPress's own database with tables named `<wp prefix>mmcc_*` (config `table_prefix`), or separate
+  credentials.
+- **Keys:** in a config file outside the web root when the folder above the site is writable; otherwise in
+  `wp-content/uploads/medmanager-cloud-private/` behind a deny-all `.htaccess` (the file only returns an array, so a
+  direct request prints nothing; on nginx deny that folder too). The settings page says which.
+- **Timers:** WP-Cron runs the hourly cleanup and the update check. Quiet sites run WP-Cron late, so add a real cron
+  job: `*/15 * * * * wget -q -O /dev/null "https://<site>/wp-cron.php?doing_wp_cron"`.
+- **Updates:** the plugin reads the same signed `latest.json`, offers the WordPress zip through WordPress's updater,
+  and checks the signature and the zip's SHA-256 again before WordPress installs it.
+- **nginx and managed WordPress hosting** ignore `.htaccess`, so WordPress answers `/mmcloud/v1/` and sync fails. The
+  host needs a rule such as `location ~ ^/mmcloud/v1/ { rewrite ^ /mmcloud/index.php last; }` before the PHP
+  location, or use a subdomain with route 2 or 4 instead.
+- **Caching:** exclude `/mmcloud/*` from page caches and CDNs (the server sends `Cache-Control: no-store`, but not
+  every cache obeys), and from bot protection.
+
+### 4. Manual or Git
+
+As before: [Deploy the PHP version](#deploy-the-php-version) (Git Version Control on cPanel, or any host) or
+[Deploy the Workers version](#deploy-the-workers-version). The PHP release zip
+(`medmanager-cloud-php-<version>.zip`) holds only the PHP server: `src/`, `public/`, `bin/`, `migrations/`,
+`VERSION`, `README.md` and `PROTOCOL.md`, in a folder `medmanager-cloud-<version>/`.
+
+## Updates
+
+- **cPanel installer installs** run `php ~/medmanager-cloud/update.php` from cron every 6 hours (`bin/update.php` of
+  the current release). It downloads `latest.json` and `latest.json.sig` from the release download URLs
+  (`https://github.com/pigmephasemonkey/medmanager-cloud/releases/latest/download/...`, not the GitHub API, whose
+  unauthenticated limit of 60 calls an hour is shared by every site on a shared host's IP), checks the RSA-SHA256
+  signature against MedManager's release key built into the code, and refuses anything that doesn't verify. A newer
+  version is installed only if the config allows it:
+
+  ```php
+  'auto_update' => true,           // false: only report (once per version) that an update exists
+  'auto_update_level' => 'minor',  // 'patch' (1.2.x), 'minor' (1.x) or 'major' (any)
+  ```
+
+  It downloads the zip, checks its SHA-256 against the signed `latest.json`, unpacks it into
+  `~/medmanager-cloud/releases/<version>/`, syntax-checks every PHP file, switches `~/medmanager-cloud/current` (a
+  one-line pointer file, replaced with an atomic rename; no symlinks), and calls `GET /v1/server` on `public_url`. If
+  that fails, it switches back. It keeps the current release and the two before it. It prints nothing when there is
+  nothing to do, and one line when it updated or failed (cron mails output). A lock file stops overlapping runs.
+  `php ~/medmanager-cloud/update.php --force` installs a newer release that the level holds back.
+- **WordPress:** Dashboard > Updates, like any plugin (see route 3); automatic plugin updates install only versions within
+  the level chosen in the settings.
+- **Workers:** run `deploy.sh` again from an updated copy, or let Workers Builds deploy each push to your fork.
+- **Git deploys:** `git pull` (cPanel: Git Version Control > Update from Remote). `update.php` refuses to run in a Git
+  checkout.
+
+**Database changes and switching back.** Switching back to the previous release can't undo a migration, so every
+migration must leave the database readable by the previous release: only new tables, new columns that are `NULL` or
+have a `DEFAULT`, and indexes. Dropping, renaming or changing a column waits until a release that no longer uses it
+has been out for one version, and that migration file then carries a line `-- compat: <why>`.
+`php tests/migrations.php` enforces this, and `tools/Publish-CloudRelease.ps1` runs it.
+
+## Releases
+
+A release has five assets: `medmanager-cloud-php-<version>.zip`, `medmanager-cloud-wordpress-<version>.zip`,
+`mminstall.cpanel.php`, `latest.json` (version, published date, `min_php`, commit, and per asset: name, size,
+SHA-256) and `latest.json.sig` (base64 RSA-SHA256, PKCS#1 v1.5, over the exact bytes of `latest.json`). Only
+`latest.json` is signed; it carries the other files' SHA-256. The key is MedManager's release key (RSA 4096, alias
+`medmanager`, certificate SHA-256 `C30D1CFD14F27FA17F102F11B706BEED64C9F81A871630A18A9EB69E4FADD939`); its public key is
+in `src/Release.php` and `mminstall.cpanel.php`. The private key stays on the build PC, so releases are made there,
+not in GitHub Actions:
+
+1. Set `VERSION` (semver, `X.Y.Z`), commit and push to `main`.
+2. On the build PC (PowerShell 7):
+
+   ```powershell
+   $env:MEDMANAGER_KEYSTORE = 'C:\path\to\release-keystore.p12'
+   $env:MEDMANAGER_KEYSTORE_PASS = '<keystore password>'
+   $env:GITHUB_TOKEN = '<token with contents: write on this repository>'
+   pwsh tools/Publish-CloudRelease.ps1 -Version 1.0.0
+   ```
+
+   It refuses a dirty tree, runs the PHP checks if `php` is on PATH, builds both zips reproducibly from `git HEAD`
+   (contents: `tools/release-manifest.json`), writes and signs `latest.json`, verifies the signature against the key in
+   `src/Release.php`, creates the tag `v<version>` and a draft release, uploads the assets, publishes it as the latest
+   release, and checks that `releases/latest/download/latest.json` serves it. `-NoUpload` builds and verifies only
+   (files in `dist/<version>/`).
+
+The **Latest** release must always be a server release: updaters fetch `releases/latest/download/latest.json`. The
+`server-list` release (see [Known servers](#known-servers)) must therefore never be marked Latest: create it as a
+pre-release or with "Set as the latest release" unticked.
 
 ## Known servers
 
@@ -41,11 +221,19 @@ the list with the same rules the apps use and writes `servers.md`) and `node tes
 - `servers/`: the list of known servers (see above), `tests/servers.mjs` checks it.
 - `tests/api/`: the shared HTTP test suite (`suite.mjs`) with a runner for each version, and
   `smoke.mjs`, a read-only check of a deployed server.
+- `VERSION`: the server release (semver). `GET /v1/server` reports it as `release` (PHP).
+- `src/Release.php`: signed releases (download, signature and SHA-256 checks, unpack, switch, roll back);
+  `bin/update.php`: the cron updater for installer installs; `src/Db.php`: the optional table prefix.
+- `mminstall.cpanel.php`: the cPanel installer. `wordpress/medmanager-cloud/`: the WordPress plugin (the release zip
+  adds the server code under `server/`). `workers/deploy.sh`, `deploy.cmd`, `deploy.mjs`: the Workers deploy script.
+- `tools/Publish-CloudRelease.ps1`, `tools/release-manifest.json`: building, signing and publishing a release.
+- `tests/release/`: tests for the updater, the installer (fake cPanel API) and the plugin (WordPress stubbed);
+  `tests/migrations.php`: migrations stay readable by the previous release.
 
 ## Deploy the PHP version
 
-Needs PHP 8 with the `pdo_mysql` and `openssl` extensions, and MariaDB or MySQL (tested with
-PHP 8.3 and MariaDB 10.11). There is no build step.
+Needs PHP 8.1 or later (`array_is_list` in `src/Move.php`) with the `pdo_mysql` and `openssl` extensions, and
+MariaDB or MySQL (tested with PHP 8.3 and MariaDB 10.11). There is no build step.
 
 1. Create a database and a user for it.
 2. Write the config file **outside the web root**, by default `~/medmanager-cloud-config.php`
@@ -60,6 +248,8 @@ PHP 8.3 and MariaDB 10.11). There is no build step.
      // Optional, to let groups move to or from this server (PROTOCOL.md §11):
      'move_key' => '<P-256 private key, base64url PKCS#8 DER>',
      'public_url' => 'https://your-server.example',    // this server's own address, no trailing /
+     // Optional: put a prefix in front of every table name, to share a database (e.g. 'mmcc_'):
+     // 'table_prefix' => 'mmcc_',
    ];
    ```
 
@@ -115,7 +305,9 @@ Needs Node.js 22.19 or later (what wrangler 4.173 asks for) and a Cloudflare acc
    npx wrangler deploy --var PUBLIC_URL:https://medmanager-cloud.<your-subdomain>.workers.dev
    ```
 
-   (or add `"vars": {"PUBLIC_URL": "..."}` to your own copy of `wrangler.jsonc`).
+   (or add `"vars": {"PUBLIC_URL": "..."}` to your own copy of `wrangler.jsonc`). A plain `npx wrangler deploy`
+   without `--var` drops a var set this way; `PUBLIC_URL` can instead be a secret
+   (`npx wrangler secret put PUBLIC_URL`), which later deploys keep. `deploy.sh` does that.
 6. Deploy prints the address, `https://medmanager-cloud.<your-subdomain>.workers.dev`. Check it with
    `node ../tests/api/smoke.mjs <that address>`. To use your own domain, add a Custom Domain to the
    Worker in the dashboard.
@@ -185,6 +377,18 @@ sh tests/api/run-move.sh                        # moves between two servers: PHP
 ```
 
 `run-move.sh` also needs a second test database, `mmcc_test2`, with the same user.
+
+`MMCC_TEST_PREFIX=mmcc_` runs `tests/run.php` and `run-php.sh` with a table prefix (config `table_prefix`).
+
+Releases, installer and plugin (no network; fake release folders signed with a throwaway key):
+
+```sh
+php tests/migrations.php          # migrations stay readable by the previous release
+php tests/release/run.php         # updater: signature, SHA-256, levels, roll back, lock, pruning
+php tests/release/installer.php   # mminstall.cpanel.php against a fake cPanel API (needs root on the local MariaDB)
+php tests/release/wordpress.php   # the plugin's config, folder, shim and update filters, WordPress stubbed
+node tests/api/deploy-script.mjs  # workers/deploy.mjs against a fake wrangler
+```
 
 Both runners start the server in a test mode that lets the suite set the clock and the caller's
 address. Never turn test mode on for a real server (`'test_mode' => true` in the PHP config, or

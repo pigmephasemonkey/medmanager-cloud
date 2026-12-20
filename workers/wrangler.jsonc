@@ -19,7 +19,8 @@
   //   MOVE_KEY    P-256 private key, base64url PKCS#8 DER: signs move receipts (PROTOCOL.md §11,
   //               docs/server-move-design.md §3). Make one with
   //               node -e 'const c=require("crypto");process.stdout.write(c.generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({type:"pkcs8",format:"der"}).toString("base64url"))' | npx wrangler secret put MOVE_KEY
-  // Var for moving a group to or from this server, set in "vars" here or in the dashboard:
+  // Var for moving a group to or from this server, set in "vars" here or in the dashboard, or as a secret
+  // (deploy.sh does that, so later deploys and Workers Builds keep it; never both):
   //   PUBLIC_URL  this Worker's own address, e.g. "https://medmanager-cloud.<you>.workers.dev" (no trailing /)
   // Without both MOVE_KEY and PUBLIC_URL, GET /v1/server says "move": false and /v1/move/* answers 501.
 }

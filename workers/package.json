@@ -7,11 +7,22 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "sh ../tests/api/run-workers.sh"
+    "test": "sh ../tests/api/run-workers.sh",
+    "setup": "node deploy.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261210.1",
     "typescript": "^5.9.3",
     "wrangler": "^4.173.1"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SERVER_KEY": {
+        "description": "32 random bytes, base64url: the key that encrypts stored recovery backups. Make one with `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` and keep a copy: without it, stored backups can't be opened."
+      },
+      "CRON_KEY": {
+        "description": "A random string for the operator endpoints POST /v1/cron and /v1/admin/purge (X-Cron-Key header). Make one the same way as SERVER_KEY."
+      }
+    }
   }
 }

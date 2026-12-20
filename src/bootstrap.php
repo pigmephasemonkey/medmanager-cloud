@@ -4,11 +4,14 @@ declare(strict_types=1);
 namespace MmCloud;
 
 require_once __DIR__ . '/App.php';
+require_once __DIR__ . '/Db.php';
 
 /**
  * Loads the config file (kept outside the web root) and connects.
  * Config path: env MMCC_CONFIG, else ~/medmanager-cloud-config.php (two levels above the repo's parent).
- * The config returns an array: dsn, user, pass, server_key (base64url, 32 bytes), cron_key.
+ * The config returns an array: dsn, user, pass, server_key (base64url, 32 bytes), cron_key; optional move_key,
+ * public_url, table_prefix (see PrefixedPdo in Db.php), and for the release installs auto_update and auto_update_level
+ * (bin/update.php).
  */
 function configPath(): string
 {
@@ -39,11 +42,15 @@ function config(): array
  */
 function connect(array $c): \PDO
 {
-    $db = new \PDO($c['dsn'], $c['user'], $c['pass'], [
+    $opts = [
         \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
         \PDO::ATTR_EMULATE_PREPARES => false,
         \PDO::ATTR_STRINGIFY_FETCHES => true,
-    ]);
+    ];
+    $prefix = (string) ($c['table_prefix'] ?? '');
+    $db = $prefix === ''
+        ? new \PDO($c['dsn'], $c['user'], $c['pass'], $opts)
+        : new PrefixedPdo($c['dsn'], $c['user'], $c['pass'], $opts, $prefix);
     App::migrateOnce($db, dirname(__DIR__) . '/migrations', migrationStamp($c));
     return $db;
 }
@@ -59,6 +66,9 @@ function migrationStamp(array $c): string
     sort($files);
     $path = configPath();
     $key = implode("\n", [realpath($path) ?: $path, (string) ($c['dsn'] ?? ''), (string) ($c['user'] ?? ''), ...$files]);
+    if (($c['table_prefix'] ?? '') !== '') {
+        $key .= "\nprefix:" . $c['table_prefix']; // unchanged stamp names for installs without a prefix
+    }
     return rtrim(sys_get_temp_dir(), '/') . '/mmcc-migrated-' . hash('sha256', $key);
 }
 

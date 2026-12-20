@@ -62,7 +62,13 @@ trait Move
     private function serverInfo(): array
     {
         $k = $this->moveKey();
-        return ['version' => self::VERSION, 'url' => $this->publicUrl(), 'sign_pub' => $k[1] ?? null, 'move' => $k !== null];
+        $out = ['version' => self::VERSION, 'url' => $this->publicUrl(), 'sign_pub' => $k[1] ?? null, 'move' => $k !== null];
+        // Optional, informational: the server release (the VERSION file), which bin/update.php checks after a switch.
+        $rel = trim((string) @file_get_contents(dirname(__DIR__) . '/VERSION'));
+        if (preg_match('/^\d{1,6}\.\d{1,6}\.\d{1,6}$/D', $rel) === 1) {
+            $out['release'] = $rel;
+        }
+        return $out;
     }
 
     /** Receipt: {"r": JSON string, "s": sig over "mmcc v1 move-receipt\n" + r}. */

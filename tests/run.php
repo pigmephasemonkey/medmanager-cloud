@@ -2,12 +2,17 @@
 // Server tests: php tests/run.php  (needs a MariaDB database; env MMCC_TEST_DSN/USER/PASS)
 declare(strict_types=1);
 require dirname(__DIR__) . '/src/App.php';
+require dirname(__DIR__) . '/src/Db.php';
 
 use MmCloud\App;
 
 $dsn = getenv('MMCC_TEST_DSN') ?: 'mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4';
-$db = new PDO($dsn, getenv('MMCC_TEST_USER') ?: 'mmcc', getenv('MMCC_TEST_PASS') ?: 'testpw',
-    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false, PDO::ATTR_STRINGIFY_FETCHES => true]);
+$opts = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false, PDO::ATTR_STRINGIFY_FETCHES => true];
+// MMCC_TEST_PREFIX: run every test through the table prefix rewrite (config 'table_prefix', src/Db.php).
+$prefix = getenv('MMCC_TEST_PREFIX') ?: '';
+$db = $prefix === ''
+    ? new PDO($dsn, getenv('MMCC_TEST_USER') ?: 'mmcc', getenv('MMCC_TEST_PASS') ?: 'testpw', $opts)
+    : new MmCloud\PrefixedPdo($dsn, getenv('MMCC_TEST_USER') ?: 'mmcc', getenv('MMCC_TEST_PASS') ?: 'testpw', $opts, $prefix);
 foreach ($db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $t) {
     $db->exec("DROP TABLE `$t`");
 }

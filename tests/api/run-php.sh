@@ -1,7 +1,8 @@
 #!/bin/sh
 # Shared API tests against the PHP server: PHP's built-in web server in front of a MariaDB database.
 #   sh tests/api/run-php.sh
-# Env: MMCC_TEST_DSN / MMCC_TEST_USER / MMCC_TEST_PASS (defaults as tests/run.php), PORT (default 8081).
+# Env: MMCC_TEST_DSN / MMCC_TEST_USER / MMCC_TEST_PASS (defaults as tests/run.php), PORT (default 8081),
+# MMCC_TEST_PREFIX (optional table prefix, config 'table_prefix').
 # The database is the same test database tests/run.php uses; its tables are created on the first request.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -14,6 +15,7 @@ cat > "$TMP/config.php" <<EOF
 <?php return [
   'dsn' => '$DSN', 'user' => '${MMCC_TEST_USER:-mmcc}', 'pass' => '${MMCC_TEST_PASS:-testpw}',
   'server_key' => '$KEY', 'cron_key' => 'cronsecret',
+  'table_prefix' => '${MMCC_TEST_PREFIX:-}',
   'test_mode' => true, // lets the tests set the clock and caller IP; never on a live server
 ];
 EOF

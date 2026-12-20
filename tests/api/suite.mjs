@@ -147,6 +147,8 @@ async function pair(approver, nw, viewOnly, group, ip = IP) {
   // A server without a move key (PROTOCOL.md §11) says so and refuses the move endpoints.
   const [sst, si] = await call('GET', '/v1/server');
   check(sst === 200 && si.version === '1.0.0' && si.move === false && si.sign_pub === null, 'server info without a move key ' + JSON.stringify(si));
+  // "release" (the VERSION file) is optional and informational: PHP reports it, Workers leaves it out.
+  check(si.release === undefined || /^\d+\.\d+\.\d+$/.test(si.release), 'server info release ' + JSON.stringify(si));
   const [mst, mr] = await call('POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp: 'AA' });
   check(mst === 501 && mr.error === 'move_unsupported', 'move endpoints need a move key ' + JSON.stringify(mr));
 }

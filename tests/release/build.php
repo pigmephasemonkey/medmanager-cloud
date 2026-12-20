@@ -11,7 +11,7 @@ function build_release(string $root, string $out, string $version, string $privP
     $assets = [];
     @mkdir("$out/download/v$version", 0755, true);
     @mkdir("$out/latest/download", 0755, true);
-    foreach (['php', 'wordpress'] as $kind) {
+    foreach (['php', 'wordpress'] as $kind) { // the installer is added as a plain file below
         $spec = $m[$kind];
         $files = [];
         foreach ($spec['map'] as [$src, $dst]) {
@@ -50,6 +50,9 @@ function build_release(string $root, string $out, string $version, string $privP
         $z->close();
         $assets[] = ['kind' => $kind, 'name' => $name, 'size' => filesize($path), 'sha256' => hash_file('sha256', $path)];
     }
+    copy("$root/mminstall.cpanel.php", "$out/download/v$version/mminstall.cpanel.php");
+    $assets[] = ['kind' => 'installer', 'name' => 'mminstall.cpanel.php', 'size' => filesize("$root/mminstall.cpanel.php"),
+        'sha256' => hash_file('sha256', "$root/mminstall.cpanel.php")];
     $latest = ['version' => $version, 'published' => gmdate('Y-m-d\TH:i:s\Z')] + ($minPhp ? ['min_php' => $minPhp] : []) + ['assets' => $assets];
     $json = json_encode($latest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n";
     openssl_sign($json, $sig, $privPem, OPENSSL_ALGO_SHA256);

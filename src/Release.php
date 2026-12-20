@@ -115,7 +115,7 @@ PEM;
             $ok = curl_exec($ch);
             $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             $err = curl_error($ch);
-            curl_close($ch);
+            unset($ch); // curl_close() is a no-op since PHP 8.0 and deprecated in 8.5
             if ($tooBig) {
                 throw new \RuntimeException("download too large: $url");
             }

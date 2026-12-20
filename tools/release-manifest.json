@@ -1,5 +1,5 @@
 {
-  "_comment": "What goes into each release zip: [source in the repo, path in the zip]. A source ending in / is a folder (all files under it, from git HEAD). @@VERSION@@ in .php, .txt and .md files under wordpress/ is replaced with the version. Read by tools/Publish-CloudRelease.ps1 and tests/release/build.php.",
+  "_comment": "What goes into each release zip: [source in the repo, path in the zip]. A source ending in / is a folder (all files under it, from git HEAD). @@VERSION@@ in .php, .txt and .md files under wordpress/ is replaced with the version. The installer is uploaded as it is, so releases/latest/download/mminstall.cpanel.php always names the newest one. Read by tools/Publish-CloudRelease.ps1 and tests/release/build.php.",
   "min_php": "8.1",
   "php": {
     "zip": "medmanager-cloud-php-{version}.zip",
@@ -13,6 +13,9 @@
       ["bin/", "bin/"],
       ["migrations/", "migrations/"]
     ]
+  },
+  "installer": {
+    "file": "mminstall.cpanel.php"
   },
   "wordpress": {
     "zip": "medmanager-cloud-wordpress-{version}.zip",

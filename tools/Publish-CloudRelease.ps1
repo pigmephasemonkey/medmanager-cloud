@@ -10,12 +10,13 @@
        MMCC_TEST_DSN is set); says so when php is missing.
     3. Builds both zips from git HEAD (not the working tree, so line-ending settings don't matter), reproducibly:
        sorted entries, the commit time as every entry's time, fixed file modes. Contents: tools/release-manifest.json.
-    4. Writes latest.json (version, published, min_php, commit, and per asset: kind, name, size, sha256).
+    4. Copies mminstall.cpanel.php as a fourth asset, and writes latest.json (version, published, min_php, commit,
+       and per asset: kind, name, size, sha256).
     5. Signs the exact bytes of latest.json with RSA-SHA256 (PKCS#1 v1.5) using the key under alias "medmanager"
        in the PKCS12 keystore at env MEDMANAGER_KEYSTORE (password: env MEDMANAGER_KEYSTORE_PASS), and writes the
        base64 signature to latest.json.sig.
     6. Verifies the signature against the public key embedded in src/Release.php (what installers and updaters use).
-    7. Unless -NoUpload: creates the tag v<version> at HEAD and a draft GitHub release, uploads the four assets,
+    7. Unless -NoUpload: creates the tag v<version> at HEAD and a draft GitHub release, uploads the assets,
        publishes it as the latest release, and checks that releases/latest/download/latest.json serves the new file.
        Token: env GITHUB_TOKEN or -GitHubToken (needs contents: write on the repository). Never printed.
 
@@ -182,6 +183,14 @@ function Build-Zip([string]$kind) {
 Step 'Building the zips'
 if (-not $headFiles.ContainsKey('wordpress/medmanager-cloud/medmanager-cloud.php')) { Fail 'the WordPress plugin is missing in HEAD' }
 $assets = @((Build-Zip 'php'), (Build-Zip 'wordpress'))
+# The cPanel installer goes up as a plain file (same bytes as in HEAD).
+$instName = [string]$manifest.installer.file
+if (-not $headFiles.ContainsKey($instName)) { Fail "$instName is missing in HEAD" }
+$instPath = Join-Path $outDir $instName
+[System.IO.File]::WriteAllBytes($instPath, $headFiles[$instName])
+$assets += [ordered]@{ kind = 'installer'; name = $instName; size = [long]$headFiles[$instName].Length
+    sha256 = (Get-FileHash -Algorithm SHA256 $instPath).Hash.ToLowerInvariant() }
+Write-Host ("{0}  {1} bytes, sha256 {2}" -f $instName, $headFiles[$instName].Length, $assets[-1].sha256)
 
 # ---------------------------------------------------------------- 4. latest.json
 Step 'Writing latest.json'
@@ -343,7 +352,7 @@ $uploadBase = $release.upload_url -replace '\{.*\}$', ''
 $uploads = @(
     @{ path = $jsonPath; type = 'application/json' },
     @{ path = $sigPath; type = 'text/plain' }
-) + ($assets | ForEach-Object { @{ path = (Join-Path $outDir $_.name); type = 'application/zip' } })
+) + ($assets | ForEach-Object { @{ path = (Join-Path $outDir $_.name); type = $(if ($_.name.EndsWith('.zip')) { 'application/zip' } else { 'text/plain' }) } })
 foreach ($u in $uploads) {
     $name = Split-Path -Leaf $u.path
     try {

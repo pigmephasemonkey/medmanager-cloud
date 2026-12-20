@@ -84,7 +84,7 @@ check(openssl_pkey_get_public(Release::PUBLIC_KEY) !== false && openssl_pkey_get
 $l100 = build_release($root, $gh, '1.0.0', $privPem);
 publish_latest($gh, '1.0.0');
 $latest = Release::fetchLatest($base, $pubPem);
-check($latest['version'] === '1.0.0' && count($latest['assets']) === 2, 'fetchLatest');
+check($latest['version'] === '1.0.0' && count($latest['assets']) === 3, 'fetchLatest');
 Release::install($home, $latest, $base);
 check(Release::activate($home, '1.0.0', fn($v) => null) === null && Release::current($home) === '1.0.0', 'first install');
 Release::writeEntryShims($home);

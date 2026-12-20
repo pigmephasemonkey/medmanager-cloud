@@ -288,9 +288,10 @@ PEM;
                 }
                 $z->close();
             } elseif (class_exists(\PharData::class)) {
+                $zip = realpath($zip) ?: $zip;
                 $p = new \PharData($zip);
                 foreach (new \RecursiveIteratorIterator($p, \RecursiveIteratorIterator::SELF_FIRST) as $f) {
-                    $names[] = substr($f->getPathname(), strlen('phar://' . $zip . '/'));
+                    $names[] = substr($f->getPathname(), strlen('phar://' . $zip . '/')) . ($f->isDir() ? '/' : '');
                 }
                 self::checkNames($names, $prefix);
                 $p->extractTo($tmp);

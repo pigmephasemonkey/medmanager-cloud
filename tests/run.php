@@ -292,5 +292,43 @@ $rows = array_column($r['devices'], null, 'id');
 check($rows[$b->id]['needs_resync'] === true && is_int($rows[$b->id]['resync_since']), 'joined device waits for a full copy');
 check($rows[$a->id]['needs_resync'] === $aResyncBefore && (string) $rows[$a->id]['resync_since'] === (string) $aSinceBefore, 'creator untouched');
 
+// ---- tokens last 12 hours
+[$st, $r] = login($a);
+check($st === 200 && $r['expires'] === $now + 12 * 3600000, 'token expires after 12 hours ' . json_encode($r));
+check(call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 3600001)[0] === 200, 'token still good after one hour');
+check(call('GET', '/v1/groups/self', null, $a, '10.0.0.1', $now + 12 * 3600000 + 1)[0] === 401, 'token ends after 12 hours');
+
+// ---- peek and devices rev
+[$st, $r] = call('GET', '/v1/devices', null, $a);
+$rev = $r['rev'] ?? '';
+check($st === 200 && preg_match('/^[0-9a-f]{64}$/D', $rev) === 1, 'devices rev ' . json_encode($rev));
+[$st, $pk] = call('GET', '/v1/packets?peek=1', null, $a);
+check($st === 200 && $pk['packets'] === [] && $pk['more'] === false && $pk['devices_rev'] === $rev, 'peek empty ' . json_encode($pk));
+[$st, $up] = call('POST', '/v1/packets', packet($b, $group, 'thumb', [$a->id], 2), $b);
+check($st === 200 && $up['recipients'] === 1, 'thumb to a');
+check(call('GET', '/v1/packets?peek=1', null, $a)[1]['more'] === true, 'peek sees the thumb');
+check(call('GET', '/v1/packets?peek=1&kinds=changes,rekey', null, $a)[1]['more'] === false, 'peek honours kinds');
+check(count(call('GET', '/v1/packets?peek=1&kinds=thumb', null, $a)[1]['packets']) === 0, 'peek sends no envelopes');
+check(call('GET', '/v1/packets?peek=true&kinds=nope', null, $a)[1]['error'] === 'bad_kinds', 'peek checks kinds');
+call('POST', '/v1/packets/ack', ['pids' => [$up['pid']]], $a);
+check(call('GET', '/v1/packets?peek=1', null, $a)[1]['more'] === false, 'peek after ack');
+call('GET', '/v1/devices', null, $a, '10.0.0.1', $now + 2000000);
+check(call('GET', '/v1/devices', null, $a, '10.0.0.1', $now + 2000000)[1]['rev'] === $rev, 'rev ignores last_seen');
+call('PUT', '/v1/devices/self', ['name' => 'cmV2'], $b);
+$rev2 = call('GET', '/v1/devices', null, $a)[1]['rev'];
+check($rev2 !== $rev && call('GET', '/v1/packets?peek=1', null, $a)[1]['devices_rev'] === $rev2, 'rename changes rev');
+
+// ---- fetch order: oldest first across kinds, limit stops early
+$pids = [];
+foreach (['picture', 'changes', 'picture', 'thumb', 'changes'] as $k) {
+    $pids[] = call('POST', '/v1/packets', packet($a, $group, $k, [$b->id], 2), $a)[1]['pid'];
+}
+[$st, $r] = call('GET', '/v1/packets?kinds=changes,thumb&limit=2', null, $b);
+check(array_column($r['packets'], 'pid') === [$pids[1], $pids[3]] && $r['more'] === true, 'fetch by kind in pid order');
+[$st, $r] = call('GET', '/v1/packets?limit=50', null, $b);
+check(array_column($r['packets'], 'pid') === $pids && $r['more'] === false, 'fetch all in pid order');
+check(call('POST', '/v1/packets/skip', ['kinds' => ['picture']], $b)[1]['skipped'] === 2, 'skip pictures');
+call('POST', '/v1/packets/ack', ['pids' => $pids], $b);
+
 echo ($fails === 0 ? "OK" : "FAILED") . ": $checks checks, $fails failed\n";
 exit($fails === 0 ? 0 : 1);

@@ -31,6 +31,11 @@ final class App
     private const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey', 'request'];
     // a request for missing pictures or records (§3.4): small, and the one kind a view-only device may send
     private const MAX_REQUEST_BYTES = 64 * 1024;
+    /**
+     * Bearer token lifetime. Clients keep a token until shortly before it runs out, so a device signs in twice a day
+     * instead of every hour. Revoking a device or a move still deletes its tokens at once.
+     */
+    private const TOKEN_MS = 12 * 3600000;
 
     private PDO $db;
     private array $config;
@@ -397,7 +402,7 @@ final class App
             throw new HttpError(401, 'bad_signature');
         }
         $token = self::b64u(random_bytes(32));
-        $exp = $this->now + 3600000;
+        $exp = $this->now + self::TOKEN_MS;
         $this->q('INSERT INTO tokens (token_hash, device_id, expires) VALUES (?, ?, ?)', [hash('sha256', $token), $dev, $exp]);
         $out = ['token' => $token, 'expires' => $exp];
         if ($d['rotate_request'] !== null) {
@@ -590,6 +595,13 @@ final class App
 
     private function devices(): array
     {
+        $rows = $this->deviceList();
+        return ['devices' => $rows, 'self' => $this->device['id'], 'rev' => self::devicesRev($rows)];
+    }
+
+    /** The group's device list as GET /v1/devices gives it to this device. */
+    private function deviceList(): array
+    {
         $gid = $this->device['group_id'];
         $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, rotate_request
                           FROM devices WHERE group_id = ? AND status <> \'pending\'
@@ -608,7 +620,22 @@ final class App
             $r['last_seen'] = $r['last_seen'] === null ? null : (int) $r['last_seen'];
             $r['resync_since'] = $r['resync_since'] === null ? null : (int) $r['resync_since'];
         }
-        return ['devices' => $rows, 'self' => $this->device['id']];
+        unset($r);
+        return $rows;
+    }
+
+    /**
+     * "rev" of GET /v1/devices and "devices_rev" of a packets peek (PROTOCOL.md §7.3): SHA-256 hex of the list's JSON
+     * without last_seen, so it changes when anything a client shows or checks changes, and not every 5 minutes.
+     * Clients only compare it with the last value from the same server.
+     */
+    private static function devicesRev(array $rows): string
+    {
+        foreach ($rows as &$r) {
+            unset($r['last_seen']);
+        }
+        unset($r);
+        return hash('sha256', json_encode($rows, JSON_UNESCAPED_SLASHES));
     }
 
     private function deviceRename(array $in): array
@@ -743,11 +770,17 @@ final class App
     private function packetFetch(array $q): array
     {
         $kinds = $this->kindsParam($q['kinds'] ?? null);
-        $limit = max(1, min(100, (int) ($q['limit'] ?? 50)));
         $in = implode(',', array_fill(0, count($kinds), '?'));
+        if (in_array($q['peek'] ?? null, ['1', 'true'], true)) {
+            return $this->packetPeek($kinds);
+        }
+        $limit = max(1, min(100, (int) ($q['limit'] ?? 50)));
+        // Same order as p.pid (the join makes them equal), but named on the side whose index
+        // deliveries(device_id, acked, pid) gives that order, so LIMIT can stop early (as on the Worker, where SQLite
+        // otherwise sorts every waiting delivery of the device first).
         $rows = $this->q("SELECT p.pid, p.env FROM deliveries d JOIN packets p ON p.pid = d.pid
                           WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($in)
-                          ORDER BY p.pid LIMIT " . ($limit + 1), array_merge([$this->device['id']], $kinds))->fetchAll(PDO::FETCH_ASSOC);
+                          ORDER BY d.pid LIMIT " . ($limit + 1), array_merge([$this->device['id']], $kinds))->fetchAll(PDO::FETCH_ASSOC);
         $more = count($rows) > $limit;
         $rows = array_slice($rows, 0, $limit);
         $out = [];
@@ -755,6 +788,20 @@ final class App
             $out[] = ['pid' => (int) $r['pid'], 'env' => json_decode($r['env'], true)];
         }
         return ['packets' => $out, 'more' => $more, 'resync' => (int) $this->device['needs_resync'] === 1];
+    }
+
+    /**
+     * GET /v1/packets?peek=1 (PROTOCOL.md §7.3): whether anything of these kinds waits, without the envelopes, and the
+     * device list's rev, so an idle sync is one request. Stops at the first waiting delivery (no ORDER BY, no COUNT).
+     */
+    private function packetPeek(array $kinds): array
+    {
+        $in = implode(',', array_fill(0, count($kinds), '?'));
+        $waiting = $this->one("SELECT 1 AS x FROM deliveries d JOIN packets p ON p.pid = d.pid
+                               WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($in) LIMIT 1",
+            array_merge([$this->device['id']], $kinds)) !== null;
+        return ['packets' => [], 'more' => $waiting, 'resync' => (int) $this->device['needs_resync'] === 1,
+            'devices_rev' => self::devicesRev($this->deviceList())];
     }
 
     private function packetAck(array $in): array
@@ -778,7 +825,7 @@ final class App
     {
         $kinds = $this->kindsParam($in['kinds'] ?? null);
         $inq = implode(',', array_fill(0, count($kinds), '?'));
-        $pids = $this->q("SELECT d.pid FROM deliveries d JOIN packets p ON p.pid = d.pid WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($inq)",
+        $pids = $this->q("SELECT d.pid FROM deliveries d JOIN packets p ON p.pid = d.pid WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($inq) ORDER BY d.pid",
             array_merge([$this->device['id']], $kinds))->fetchAll(PDO::FETCH_COLUMN);
         $pids = array_map('intval', $pids);
         $n = 0;

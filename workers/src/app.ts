@@ -24,6 +24,12 @@ const FETCH_CHUNK_BYTES = 16 * 1024 * 1024;
  * call ("more": true). Each R2 read counts toward the free plan's 50 subrequests per request.
  */
 export const MAX_R2_PER_FETCH = 20;
+/**
+ * Bearer token lifetime. Clients keep a token until shortly before it runs out, so each sign-in (challenge, token and
+ * rate-limit rows, ~14 D1 rows) happens twice a day per device instead of every hour. Revoking a device or a move still
+ * deletes its tokens at once.
+ */
+export const TOKEN_MS = 12 * 3600000;
 
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -338,7 +344,7 @@ export class App {
     }
     if (!(await verify(String(d.sign_pub), 'mmcc v1 auth\n' + c + '\n' + dev, sig))) throw new HttpError(401, 'bad_signature');
     const token = b64u(randomBytes(32));
-    const exp = this.now + 3600000;
+    const exp = this.now + TOKEN_MS;
     await this.run('INSERT INTO tokens (token_hash, device_id, expires) VALUES (?, ?, ?)', await sha256Hex(token), dev, exp);
     const out: Row = { token, expires: exp };
     if (d.rotate_request !== null) out.rotate = JSON.parse(String(d.rotate_request));
@@ -497,6 +503,12 @@ export class App {
   // ---------------------------------------------------------------- devices
 
   private async devices(): Promise<Result> {
+    const rows = await this.deviceList();
+    return { devices: rows, self: this.dev.id, rev: await App.devicesRev(rows) };
+  }
+
+  /** The group's device list as GET /v1/devices gives it to this device. */
+  private async deviceList(): Promise<Row[]> {
     const gid = this.dev.group_id;
     const rows = await this.all(
       `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, rotate_request
@@ -517,7 +529,19 @@ export class App {
       r.last_seen = r.last_seen === null ? null : Number(r.last_seen);
       r.resync_since = r.resync_since === null ? null : Number(r.resync_since);
     }
-    return { devices: rows, self: this.dev.id };
+    return rows;
+  }
+
+  /**
+   * "rev" of GET /v1/devices and "devices_rev" of a packets peek (PROTOCOL.md §7.3): SHA-256 hex of the list's JSON
+   * without last_seen, so it changes when anything a client shows or checks changes, and not every 5 minutes.
+   * Clients only compare it with the last value from the same server.
+   */
+  private static async devicesRev(rows: Row[]): Promise<string> {
+    return sha256Hex(JSON.stringify(rows.map((r) => {
+      const { last_seen: _, ...rest } = r;
+      return rest;
+    })));
   }
 
   private async deviceRename(input: Json): Promise<Result> {
@@ -648,11 +672,12 @@ export class App {
 
   private async packetFetch(q: Record<string, unknown>): Promise<Result> {
     const kinds = this.kindsParam(q.kinds ?? null);
+    if (q.peek === '1' || q.peek === 'true') return this.packetPeek(kinds);
     const limit = Math.max(1, Math.min(100, q.limit === undefined || q.limit === null ? 50 : phpInt(q.limit)));
     let rows = await this.all(
       `SELECT p.pid, p.size, p.env_key FROM deliveries d JOIN packets p ON p.pid = d.pid
        WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN (SELECT value FROM json_each(?))
-       ORDER BY p.pid LIMIT ?`,
+       ORDER BY d.pid LIMIT ?`,
       this.dev.id, JSON.stringify(kinds), limit + 1,
     );
     let more = rows.length > limit;
@@ -727,6 +752,22 @@ export class App {
     return new StreamedJson(stream);
   }
 
+  /**
+   * GET /v1/packets?peek=1 (PROTOCOL.md §7.3): whether anything of these kinds waits, without the envelopes, and the
+   * device list's rev, so an idle sync is one request. Stops at the first waiting delivery (no ORDER BY, no COUNT).
+   */
+  private async packetPeek(kinds: string[]): Promise<Result> {
+    const [waiting, rows] = await Promise.all([
+      this.one(
+        `SELECT 1 AS x FROM deliveries d JOIN packets p ON p.pid = d.pid
+         WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN (SELECT value FROM json_each(?)) LIMIT 1`,
+        this.dev.id, JSON.stringify(kinds),
+      ),
+      this.deviceList(),
+    ]);
+    return { packets: [], more: waiting !== null, resync: Number(this.dev.needs_resync) === 1, devices_rev: await App.devicesRev(rows) };
+  }
+
   private async packetAck(input: Json): Promise<Result> {
     const raw = field(input, 'pids');
     if (!isArr(raw) || values(raw).length > 1000) throw new HttpError(400, 'bad_field', 'pids');
@@ -743,7 +784,7 @@ export class App {
   private async packetSkip(input: Json): Promise<Result> {
     const kinds = this.kindsParam(field(input, 'kinds'));
     const pids = (await this.all(
-      'SELECT d.pid FROM deliveries d JOIN packets p ON p.pid = d.pid WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN (SELECT value FROM json_each(?))',
+      'SELECT d.pid FROM deliveries d JOIN packets p ON p.pid = d.pid WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN (SELECT value FROM json_each(?)) ORDER BY d.pid',
       this.dev.id, JSON.stringify(kinds),
     )).map((r) => Number(r.pid));
     let n = 0;

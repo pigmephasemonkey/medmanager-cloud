@@ -9,6 +9,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomInt, sign } from 'n
 const BASE = (process.env.MMCC_BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const CRON = process.env.MMCC_CRON_KEY || 'cronsecret';
 const DAY = 86400000;
+const TOKEN_MS = 12 * 3600000; // bearer tokens last 12 hours (PROTOCOL.md §7.1)
 
 let fails = 0;
 let checks = 0;
@@ -104,12 +105,13 @@ async function newGroup(a) {
   return [group, kdf, r];
 }
 
-async function pair(approver, nw, viewOnly, group) {
+// ip: where the new device joins from (each failed join counts toward 5 per IP in 10 minutes).
+async function pair(approver, nw, viewOnly, group, ip = IP) {
   const code = 'ABCD' + randomInt(100000, 999999);
   let [st, r] = await call('POST', '/v1/pairing', { code_hash: sha256(code), view_only: viewOnly }, approver);
   check(st === 200, 'pairing start ' + JSON.stringify(r));
   const pid = r.pairing;
-  let [, j] = await signed(nw, '/v1/pairing/join', { code_hash: sha256(code) });
+  let [, j] = await signed(nw, '/v1/pairing/join', { code_hash: sha256(code) }, ip);
   check(j.pairing === pid && j.approver?.id === approver.id && j.view_only === viewOnly, 'join ' + JSON.stringify(j));
   let [, s] = await signed(nw, `/v1/pairing/${pid}/status`, {});
   check(s.status === 'pending', 'status pending');
@@ -126,7 +128,7 @@ async function pair(approver, nw, viewOnly, group) {
   check((await login(nw))[0] === 200, 'approved device logs in');
   [st, g] = await call('GET', `/v1/pairing/${pid}`, null, nw);
   check(st === 200 && g.wrapped?.c === 'BBBB' && g.approval === approval && g.kdf?.alg === 'pbkdf2-sha256', 'new device reads wrapped key');
-  check((await signed(nw, '/v1/pairing/join', { code_hash: sha256(code) }))[0] === 404, 'code is single use');
+  check((await signed(nw, '/v1/pairing/join', { code_hash: sha256(code) }, ip))[0] === 404, 'code is single use');
 }
 
 // ---- ping, 404, 401, headers
@@ -171,7 +173,7 @@ check((await signed(a, '/v1/groups', { group, kdf }))[1].error === 'exists', 'cr
 // ---- auth
 {
   let [st, r] = await login(a);
-  check(st === 200 && r.token.length > 20 && r.expires === now + 3600000, 'login');
+  check(st === 200 && r.token.length > 20 && r.expires === now + TOKEN_MS, 'login, token for 12 hours ' + JSON.stringify(r));
   const [, c] = await call('POST', '/v1/auth/challenge', { device: a.id });
   check(c.expires === now + 120000, 'challenge expiry');
   check((await call('POST', '/v1/auth/token', { device: a.id, challenge: c.challenge, sig: a.sig('nope') }))[0] === 401, 'bad auth sig');
@@ -181,7 +183,8 @@ check((await signed(a, '/v1/groups', { group, kdf }))[1].error === 'exists', 'cr
   check((await call('POST', '/v1/auth/challenge', { device: hex(16) }))[1].error === 'not_approved', 'unknown device gets no challenge');
   [st, r] = await call('GET', '/v1/groups/self', null, a);
   check(st === 200 && JSON.stringify(r.kdf) === JSON.stringify(kdf) && r.group === group && r.epoch === 1, 'groups/self');
-  check((await call('GET', '/v1/groups/self', null, a, IP, now + 3600001))[1].error === 'bad_token', 'token lasts one hour');
+  check((await call('GET', '/v1/groups/self', null, a, IP, now + 3600001))[0] === 200, 'token still good after one hour');
+  check((await call('GET', '/v1/groups/self', null, a, IP, now + TOKEN_MS + 1))[1].error === 'bad_token', 'token lasts 12 hours');
   check((await call('GET', '/v1/groups/self', null, { token: 'x'.repeat(30) }))[1].error === 'bad_token', 'unknown token');
 }
 
@@ -320,6 +323,58 @@ let pid1;
   check(JSON.stringify(got) === JSON.stringify(sent), 'fetching while more gets all big packets in order');
   [st, r] = await admin('/v1/admin/purge', { group_prefix: g2.slice(0, 10) });
   check(r.packets_deleted === 22, 'purge removes the 22 big packets ' + JSON.stringify(r));
+
+}
+
+// ---- peek, device list rev, fetch order (PROTOCOL.md §7.3)
+{
+  const x = new Dev();
+  const [g3] = await newGroup(x);
+  await login(x);
+  const y = new Dev();
+  await pair(x, y, false, g3, `${ipBase}.21`);
+  let [st, r] = await call('GET', '/v1/devices', null, y);
+  const rev = r.rev;
+  check(st === 200 && /^[0-9a-f]{64}$/.test(rev) && Object.keys(r).join() === 'devices,self,rev', 'devices rev ' + JSON.stringify(rev));
+  check((await call('GET', '/v1/devices', null, y))[1].rev === rev, 'rev is stable');
+  check((await call('GET', '/v1/devices', null, x))[1].rev === rev, 'same list, same rev for every device');
+  [st, r] = await call('GET', '/v1/packets?peek=1', null, y);
+  check(st === 200 && JSON.stringify(r) === JSON.stringify({ packets: [], more: false, resync: true, devices_rev: rev }), 'peek with nothing waiting ' + JSON.stringify(r));
+  const later = now + 6 * 60000; // last_seen is written again after 5 minutes
+  [, r] = await call('GET', '/v1/devices', null, y, IP, later);
+  check(r.rev === rev && r.devices.find((d) => d.id === y.id).last_seen === later, 'rev ignores last_seen ' + JSON.stringify(r).slice(0, 300));
+
+  const pids = [];
+  for (const kind of ['picture', 'changes', 'picture', 'thumb', 'changes']) pids.push((await call('POST', '/v1/packets', packet(x, g3, { kind }), x))[1].pid);
+  check(pids.every((p) => typeof p === 'number'), 'upload mixed kinds');
+  [st, r] = await call('GET', '/v1/packets?peek=1&limit=1', null, y);
+  check(st === 200 && r.packets.length === 0 && r.more === true && r.devices_rev === rev, 'peek sees waiting packets, sends none ' + JSON.stringify(r));
+  check((await call('GET', '/v1/packets?peek=1&kinds=rekey,request', null, y))[1].more === false, 'peek honours kinds (none waiting)');
+  check((await call('GET', '/v1/packets?peek=1&kinds=thumb', null, y))[1].more === true, 'peek honours kinds (one waiting)');
+  check((await call('GET', '/v1/packets?peek=true&kinds=nope', null, y))[1].error === 'bad_kinds', 'peek checks kinds');
+  check((await call('GET', '/v1/packets?peek=1', null, x))[1].more === false, 'the sender has nothing waiting');
+  [st, r] = await call('GET', '/v1/packets?kinds=changes,thumb&limit=2', null, y);
+  check(st === 200 && JSON.stringify(r.packets.map((p) => p.pid)) === JSON.stringify([pids[1], pids[3]]) && r.more === true && !('devices_rev' in r), 'fetch by kinds, oldest first ' + JSON.stringify(r).slice(0, 200));
+  [st, r] = await call('GET', '/v1/packets', null, y);
+  check(JSON.stringify(r.packets.map((p) => p.pid)) === JSON.stringify(pids) && r.more === false, 'fetch all kinds in upload order');
+  check((await call('POST', '/v1/packets/skip', { kinds: ['picture'] }, y))[1].skipped === 2, 'skip pictures');
+  check((await call('GET', '/v1/packets?peek=1&kinds=picture', null, y))[1].more === false, 'peek after skip');
+  await call('POST', '/v1/packets/ack', { pids }, y);
+  check((await call('GET', '/v1/packets?peek=1', null, y))[1].more === false, 'peek after ack');
+
+  check((await call('PUT', '/v1/devices/self', { name: 'cmV2MQ' }, y))[0] === 200, 'rename y');
+  const rev2 = (await call('GET', '/v1/devices', null, y))[1].rev;
+  check(rev2 !== rev && (await call('GET', '/v1/packets?peek=1', null, x))[1].devices_rev === rev2, 'rename changes rev');
+  await call('POST', '/v1/devices/self/resynced', null, y);
+  const rev3 = (await call('GET', '/v1/devices', null, y))[1].rev;
+  check(rev3 !== rev2, 'resync flag changes rev');
+  const z = new Dev();
+  await pair(x, z, true, g3, `${ipBase}.21`);
+  const rev4 = (await call('GET', '/v1/devices', null, y))[1].rev;
+  check(rev4 !== rev3, 'approving a device changes rev');
+  check((await call('POST', `/v1/devices/${z.id}/revoke`, null, x))[0] === 200, 'revoke z');
+  const rev5 = (await call('GET', '/v1/devices', null, y))[1].rev;
+  check(rev5 !== rev4 && (await call('GET', '/v1/packets?peek=1', null, y))[1].devices_rev === rev5, 'revoking a device changes rev');
 }
 
 // ---- backup

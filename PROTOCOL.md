@@ -343,7 +343,9 @@ Base URL: `https://medmanager.stealthit.ca/v1/`. Errors: HTTP status + `{"error"
 
 - `POST /v1/auth/challenge` `{"device"}` → `{"challenge": b64url(32 bytes), "expires"}` (2 minutes, single use).
 - `POST /v1/auth/token` `{"device","challenge","sig"}` with `sig` over `"mmcc v1 auth\n" + challenge + "\n" + device`
-  → `{"token","expires"}` (1 hour). Then `Authorization: Bearer <token>`. Only approved devices get tokens.
+  → `{"token","expires"}` (12 hours; servers before December 2026 gave 1 hour). Then `Authorization: Bearer <token>`.
+  Only approved devices get tokens. Clients keep a token until shortly before `expires` and sign in again then;
+  revoking a device (or moving its group) ends its tokens at once.
 
 ### 7.2 Signed requests (before a device has a token)
 
@@ -363,12 +365,13 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
-| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen"}],"self"}` |
+| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen"}],"self","rev"}`; `rev`: see below |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
 | `POST /v1/admin/purge` | cron key | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
 | `POST /v1/packets` | token | Upload one envelope (max 5 MB; a `request` at most 64 KiB, and the only kind a view-only device may upload). Send it with `Content-Type: application/octet-stream`: the host's firewall answers 413 to an `application/json` body over 1 MB |
-| `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture,request&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool}` |
+| `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture,request&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool,"resync":bool}` |
+| `GET /v1/packets?kinds=…&peek=1` | token | No envelopes: `{"packets":[],"more":bool,"resync":bool,"devices_rev"}`; `more` is true when any packet of those kinds waits for this device. See below |
 | `POST /v1/packets/ack` | token | `{"pids":[...]}` |
 | `POST /v1/packets/skip` | token | `{"kinds":["picture","thumb"]}`: ack every waiting packet of those kinds without downloading |
 | `POST /v1/devices/self/resynced` | token | Clear the resync flag after applying a snapshot |
@@ -377,6 +380,22 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `DELETE /v1/backup` | token | Remove backup |
 
 Moving a group to another server and changing a device's key: §11.
+
+**Peek and device list rev** (servers from December 2026; older clients don't use them and see no change):
+
+- `rev` (in `GET /v1/devices`) and `devices_rev` (in a peek answer) are the same string: the lowercase hex
+  SHA-256 of the JSON of the device list exactly as `GET /v1/devices` returns it to this device (with this
+  device's own `rotate` field when present), with every `last_seen` removed. It changes whenever anything in the
+  list a client shows or checks changes (pairing, approval, rename, revoke, key change, resync flag), and not when
+  only `last_seen` does. Each server computes it its own way: compare it only with the last value from the same
+  server address.
+- `peek=1` (also `peek=true`) answers whether anything of `kinds` waits, without sending envelopes (`limit` is
+  ignored). An old server ignores `peek` and answers a normal fetch, with no `devices_rev`: a client that gets an
+  answer without `devices_rev` handles any packets in it as usual (and acks them) and uses the full fetch round
+  with that server.
+- An idle sync is then one request: peek with every kind the device takes; read `/v1/devices` only when
+  `devices_rev` differs from the cached rev (or nothing is cached); run the fetch phases only when `more` or
+  `resync` is true.
 
 `pairing/join` without a matching code: 404. 5 failed joins per IP per 10 minutes → 429.
 

@@ -145,8 +145,14 @@ As before: [Deploy the PHP version](#deploy-the-php-version) (Git Version Contro
 
   ```php
   'auto_update' => true,           // false: only report (once per version) that an update exists
-  'auto_update_level' => 'minor',  // 'patch' (1.2.x), 'minor' (1.x) or 'major' (any)
+  'auto_update_level' => 'minor',  // 'minor' or 'major': every newer release; 'patch': only later builds of the
+                                   // installed day's release (2026.1220.1 -> 2026.1220.2)
   ```
+
+  Releases are numbered by date like the MedManager app (see [Releases](#releases)), so the number says when a
+  release was made, not how big the change is; 'minor' and 'major' therefore mean the same. The first date release
+  (2026.1220.1) counts as newer than 1.0.0 for both, so installs on the default level move to date numbers by
+  themselves.
 
   It downloads the zip, checks its SHA-256 against the signed `latest.json`, unpacks it into
   `~/medmanager-cloud/releases/<version>/`, syntax-checks every PHP file, switches `~/medmanager-cloud/current` (a
@@ -176,14 +182,18 @@ SHA-256) and `latest.json.sig` (base64 RSA-SHA256, PKCS#1 v1.5, over the exact b
 in `src/Release.php` and `mminstall.cpanel.php`. The private key stays on the build PC, so releases are made there,
 not in GitHub Actions:
 
-1. Set `VERSION` (semver, `X.Y.Z`), commit and push to `main`.
+1. Set `VERSION` to the date release number, commit and push to `main`. Server releases are numbered like the
+   MedManager app: `yyyy.Mdd.N`, the release day (the build PC's local day) and N counting from 1 within that day,
+   with no leading zeros: `2026.1220.1`, then `2026.1220.2`; `2027.105.1` for 5 January 2027. These are ordinary
+   `X.Y.Z` numbers for every version comparison, above the one earlier release, `1.0.0`. The script refuses any
+   other form, and any number not above every earlier release tag.
 2. On the build PC (PowerShell 7):
 
    ```powershell
    $env:MEDMANAGER_KEYSTORE = 'C:\path\to\release-keystore.p12'
    $env:MEDMANAGER_KEYSTORE_PASS = '<keystore password>'
    $env:GITHUB_TOKEN = '<token with contents: write on this repository>'
-   pwsh tools/Publish-CloudRelease.ps1 -Version 1.0.0
+   pwsh tools/Publish-CloudRelease.ps1 -Version 2026.1220.1
    ```
 
    It refuses a dirty tree, runs the PHP checks if `php` is on PATH, builds both zips reproducibly from `git HEAD`
@@ -221,7 +231,8 @@ the list with the same rules the apps use and writes `servers.md`) and `node tes
 - `servers/`: the list of known servers (see above), `tests/servers.mjs` checks it.
 - `tests/api/`: the shared HTTP test suite (`suite.mjs`) with a runner for each version, and
   `smoke.mjs`, a read-only check of a deployed server.
-- `VERSION`: the server release (semver). `GET /v1/server` reports it as `release` (PHP).
+- `VERSION`: the server release (`yyyy.Mdd.N`, see [Releases](#releases)). `GET /v1/server` reports it as `release`
+  (PHP reads the file; the Worker bundles it as text through the `rules` entry in `workers/wrangler.jsonc`).
 - `src/Release.php`: signed releases (download, signature and SHA-256 checks, unpack, switch, roll back);
   `bin/update.php`: the cron updater for installer installs; `src/Db.php`: the optional table prefix.
 - `mminstall.cpanel.php`: the cPanel installer. `wordpress/medmanager-cloud/`: the WordPress plugin (the release zip

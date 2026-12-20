@@ -214,11 +214,11 @@ final class MMCC_WP_Admin
             . (!empty($latest['error']) ? ' <span style="color:#b32d2e">' . esc_html('Last check failed: ' . $latest['error']) . '</span>' : '')
             . (!empty($latest['at']) ? ' <span class="description">(checked ' . esc_html(human_time_diff($latest['at'])) . ' ago)</span>' : '') . '</td></tr>'
             . '<tr><th><label for="mmcc-level">Automatic updates</label></th><td><select id="mmcc-level" name="level">'
-            . '<option value="patch"' . selected(MMCC_WP::level(), 'patch', false) . '>Fixes only (1.2.x)</option>'
-            . '<option value="minor"' . selected(MMCC_WP::level(), 'minor', false) . '>Fixes and new features (1.x)</option>'
-            . '<option value="major"' . selected(MMCC_WP::level(), 'major', false) . '>All versions</option></select>'
+            . '<option value="minor"' . selected(MMCC_WP::level() === 'patch' ? 'patch' : 'minor', 'minor', false) . '>Every new release (recommended)</option>'
+            . '<option value="patch"' . selected(MMCC_WP::level(), 'patch', false) . '>Only later builds of the installed day\'s release</option></select>'
             . '<p class="description">Updates appear in Dashboard &gt; Updates like any plugin\'s; each is checked against MedManager\'s release signature first. '
-            . 'Automatic updates also need "Enable auto-updates" for this plugin in the Plugins list, and then install only the versions chosen here.</p></td></tr></table>';
+            . 'Automatic updates also need "Enable auto-updates" for this plugin in the Plugins list, and then install only the versions chosen here. '
+            . 'Releases are numbered by date, like the MedManager app: 2026.1220.2 is the second release made on 20 December 2026.</p></td></tr></table>';
 
         echo '<h2>Uninstall</h2><table class="form-table"><tr><th>Data</th><td><label><input type="checkbox" name="delete_data" value="1"' . checked((int) get_option('mmcc_delete_data', 0), 1, false)
             . '> When the plugin is deleted, also delete the server\'s tables and its config file (keys)</label>'

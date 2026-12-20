@@ -5,6 +5,7 @@
 // the server's cron key (default "cronsecret"). Needs Node 18+ (fetch). Uses random ids and IPs, so it can
 // run again against the same database.
 import { createHash, generateKeyPairSync, randomBytes, randomInt, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const BASE = (process.env.MMCC_BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const CRON = process.env.MMCC_CRON_KEY || 'cronsecret';
@@ -147,8 +148,9 @@ async function pair(approver, nw, viewOnly, group, ip = IP) {
   // A server without a move key (PROTOCOL.md §11) says so and refuses the move endpoints.
   const [sst, si] = await call('GET', '/v1/server');
   check(sst === 200 && si.version === '1.0.0' && si.move === false && si.sign_pub === null, 'server info without a move key ' + JSON.stringify(si));
-  // "release" (the VERSION file) is optional and informational: PHP reports it, Workers leaves it out.
-  check(si.release === undefined || /^\d+\.\d+\.\d+$/.test(si.release), 'server info release ' + JSON.stringify(si));
+  // "release" is informational: both servers report the repository's VERSION file (yyyy.Mdd.N since 2026.1220.1).
+  const release = readFileSync(new URL('../../VERSION', import.meta.url), 'utf8').trim();
+  check(si.release === release, `server info release ${JSON.stringify(si)}, expected ${release}`);
   const [mst, mr] = await call('POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp: 'AA' });
   check(mst === 501 && mr.error === 'move_unsupported', 'move endpoints need a move key ' + JSON.stringify(mr));
 }

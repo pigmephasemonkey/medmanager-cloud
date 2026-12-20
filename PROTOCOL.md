@@ -436,8 +436,9 @@ Each server that takes part has a P-256 key `MOVE_KEY` (PHP `move_key`, base64ur
 its own address `public_url` (Workers `PUBLIC_URL`). `GET /v1/server` (no auth) →
 `{"version","url","sign_pub","move":true}`; without both values `{"sign_pub":null,"move":false}`, and
 every `/v1/move/*` endpoint answers `501 move_unsupported`.
-The answer may also carry `"release"`, the server software release (e.g. `"1.2.0"`, the PHP server's `VERSION`
-file); it is informational, and clients don't need it.
+The answer may also carry `"release"`, the server software release (e.g. `"2026.1220.1"`, the repository's
+`VERSION` file, numbered by date like the app since 2026.1220.1; earlier `"1.0.0"`); it is informational, and clients
+don't need it.
 
 ### 11.2 Order and receipts
 

@@ -169,6 +169,9 @@ $GLOBALS['opts']['mmcc_auto_update_level'] = 'patch';
 check(MMCC_WP::auto_update(true, (object) ['plugin' => 'medmanager-cloud/medmanager-cloud.php', 'new_version' => '1.5.0']) === false, 'auto update held back by level');
 check(MMCC_WP::auto_update(true, (object) ['plugin' => 'medmanager-cloud/medmanager-cloud.php', 'new_version' => '1.4.3']) === true, 'auto update within level');
 check(MMCC_WP::auto_update(false, (object) ['plugin' => 'medmanager-cloud/medmanager-cloud.php', 'new_version' => '1.4.3']) === false, 'auto update needs the WordPress toggle');
+check(MMCC_WP::auto_update(true, (object) ['plugin' => 'medmanager-cloud/medmanager-cloud.php', 'new_version' => '2026.1220.1']) === false, 'patch level holds back the first date release');
+$GLOBALS['opts']['mmcc_auto_update_level'] = 'minor';
+check(MMCC_WP::auto_update(true, (object) ['plugin' => 'medmanager-cloud/medmanager-cloud.php', 'new_version' => '2026.1220.1']) === true, 'minor level moves to date numbering');
 
 foreach ($db->query("SHOW TABLES LIKE 'wp\\_mmcc\\_%'")->fetchAll(PDO::FETCH_COLUMN) as $t) {
     $db->exec("DROP TABLE `$t`");

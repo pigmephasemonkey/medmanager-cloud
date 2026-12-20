@@ -16,7 +16,7 @@ namespace MmCloud;
  *
  * Layout of a release install (cPanel installer):
  *   ~/medmanager-cloud/releases/<version>/   one unpacked PHP zip per version (current + 2 previous are kept)
- *   ~/medmanager-cloud/current               the running version, one line ("1.2.3"), switched by rename()
+ *   ~/medmanager-cloud/current               the running version, one line ("2026.1220.1"), switched by rename()
  *   ~/medmanager-cloud/cron.php, update.php  entry shims for cron: run bin/cron.php / bin/update.php of current
  *   <docroot>/index.php + .htaccess          shim that requires releases/<current>/public/index.php
  *   ~/medmanager-cloud-config.php            the config bootstrap.php reads (mode 0600)
@@ -57,14 +57,33 @@ PEM;
         return preg_match(self::VERSION_RE, $v) === 1;
     }
 
-    /** < 0, 0, > 0 like strcmp, for X.Y.Z versions. */
+    /** < 0, 0, > 0 like strcmp, for X.Y.Z versions (date releases yyyy.Mdd.N included). */
     public static function compare(string $a, string $b): int
     {
         return version_compare($a, $b);
     }
 
     /**
-     * Whether an update from $installed to $latest is allowed at $level: 'patch' (same X.Y), 'minor' (same X) or
+     * A date release number like the MedManager app's: yyyy.Mdd.N (2026.1220.1 = the first release on 20 December
+     * 2026, 2027.105.2 = the second on 5 January 2027). No leading zeros, so it is also a valid X.Y.Z for
+     * isVersion() and version_compare() puts it above every 1.x release and orders it by date, then N.
+     */
+    public static function isDateVersion(string $v): bool
+    {
+        if (preg_match('/^(20\d\d)\.([1-9]|1[0-2])(\d\d)\.([1-9]\d{0,3})$/D', $v, $m) !== 1) {
+            return false;
+        }
+        return checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
+    }
+
+    /**
+     * Whether an update from $installed to $latest is allowed at $level.
+     *
+     * Date releases (yyyy.Mdd.N, the numbering since 2026.1220.1) say when a release was made, not how big it is, so
+     * for them 'patch' means "later builds of the release this server runs" (same yyyy.Mdd, e.g. 2026.1220.1 ->
+     * 2026.1220.2) and 'minor' and 'major' both mean "any newer release". The move from the old 1.x numbering to a
+     * date release counts as newer for 'minor' and 'major' (so default installs move on by themselves), not for
+     * 'patch'. Between two old X.Y.Z releases the levels keep their meaning: 'patch' (same X.Y), 'minor' (same X),
      * 'major' (any newer version).
      */
     public static function allowed(string $installed, string $latest, string $level): bool
@@ -74,6 +93,13 @@ PEM;
         }
         [$a1, $b1] = explode('.', $installed);
         [$a2, $b2] = explode('.', $latest);
+        if (self::isDateVersion($latest)) {
+            return match ($level) {
+                'patch' => self::isDateVersion($installed) && $a1 === $a2 && $b1 === $b2,
+                'minor', 'major' => true,
+                default => false,
+            };
+        }
         return match ($level) {
             'patch' => $a1 === $a2 && $b1 === $b2,
             'minor' => $a1 === $a2,

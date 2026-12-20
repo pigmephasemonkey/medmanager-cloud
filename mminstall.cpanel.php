@@ -534,7 +534,8 @@ function mmi_write_config($path, array $c)
 {
     $code = "<?php\n// MedManager Cloud Connect server config, written by mminstall.cpanel.php on " . gmdate('Y-m-d H:i') . " UTC.\n"
         . "// Keep a copy of server_key somewhere safe: without it, stored recovery backups can't be opened.\n"
-        . "// auto_update / auto_update_level ('patch', 'minor' or 'major'): what update.php installs by itself.\n"
+        . "// auto_update / auto_update_level: what update.php installs by itself. Releases are numbered by date (yyyy.Mdd.N);\n"
+        . "// 'minor' or 'major': every newer release; 'patch': only later builds of the installed day's release (same yyyy.Mdd).\n"
         . 'return ' . var_export($c, true) . ";\n";
     $tmp = $path . '.tmp-' . bin2hex(random_bytes(4));
     $old = umask(0077);
@@ -827,9 +828,9 @@ function mmi_main()
         . '<small>The address for MedManager becomes <code>https://' . h(mmi_site_host() . rtrim(mmi_url_dir(), '/')) . '/&lt;subfolder&gt;</code>. Leave it empty for this folder.</small>'
         . '<h2>Updates</h2><label><input type="checkbox" name="auto_update" value="1"' . ($auto ? ' checked' : '') . '> Install updates automatically (signed releases from GitHub, checked every 6 hours)</label>'
         . '<label for="l">Which updates</label><select id="l" name="level">'
-        . '<option value="patch"' . ($level === 'patch' ? ' selected' : '') . '>Fixes only (1.2.x)</option>'
-        . '<option value="minor"' . ($level === 'minor' ? ' selected' : '') . '>Fixes and new features (1.x)</option>'
-        . '<option value="major"' . ($level === 'major' ? ' selected' : '') . '>All, including major versions</option></select>'
+        . '<option value="minor"' . ($level !== 'patch' ? ' selected' : '') . '>Every new release (recommended)</option>'
+        . '<option value="patch"' . ($level === 'patch' ? ' selected' : '') . '>Only later builds of the installed day\'s release</option></select>'
+        . '<small>Releases are numbered by date, like the MedManager app: 2026.1220.2 is the second release made on 20 December 2026.</small>'
         . '<button type="submit" name="step" value="check">Check again</button>'
         . (mmi_checks_ok($checks) ? '<button type="submit" name="step" value="install"><b>Install</b></button>' : '')
         . '</form>';

@@ -6,6 +6,9 @@
 
 .DESCRIPTION
     1. Refuses a dirty working tree. Version: the VERSION file (commit the bump first); -Version must match it.
+       Releases are numbered by date like the MedManager app: yyyy.Mdd.N, N counting from 1 within the day with no
+       leading zeros (2026.1220.1, then 2026.1220.2; 2027.105.1 on 5 January). Says so when the date isn't today
+       on this PC (local time), and refuses a number that isn't above every earlier release tag.
     2. Runs the PHP checks if php is on PATH (syntax of every PHP file, tests/migrations.php, and tests/run.php when
        MMCC_TEST_DSN is set); says so when php is missing.
     3. Builds both zips from git HEAD (not the working tree, so line-ending settings don't matter), reproducibly:
@@ -26,7 +29,7 @@
     $env:MEDMANAGER_KEYSTORE = 'C:\keys\medmanager-release.p12'
     $env:MEDMANAGER_KEYSTORE_PASS = '<password>'
     $env:GITHUB_TOKEN = '<token>'
-    pwsh tools/Publish-CloudRelease.ps1 -Version 1.0.0
+    pwsh tools/Publish-CloudRelease.ps1 -Version 2026.1220.1
 
 .EXAMPLE
     pwsh tools/Publish-CloudRelease.ps1 -NoUpload      # build, sign and verify only
@@ -68,9 +71,20 @@ if ($LASTEXITCODE -ne 0) { Fail 'not a git repository' }
 if ($dirty) { Fail "the working tree has changes; commit or stash them first:`n$($dirty -join "`n")" }
 
 $fileVersion = (Invoke-Git show HEAD:VERSION | Out-String).Trim()
-if ($fileVersion -notmatch '^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$') { Fail "VERSION in HEAD is not X.Y.Z: '$fileVersion'" }
 if (-not $Version) { $Version = $fileVersion }
 if ($Version -ne $fileVersion) { Fail "-Version $Version does not match VERSION ($fileVersion) in HEAD. Change VERSION, commit, then run again." }
+# Date numbering, as src/Release.php isDateVersion(): yyyy.Mdd.N with no leading zeros.
+if ($Version -notmatch '^(20\d\d)\.([1-9]|1[0-2])(\d\d)\.([1-9]\d{0,3})$') {
+    Fail "VERSION '$Version' is not a date release yyyy.Mdd.N with no leading zeros (for example 2026.1220.1, or 2027.105.1 for 5 January)."
+}
+$relDate = [datetime]::MinValue
+if (-not [datetime]::TryParseExact("$($Matches[1])-$($Matches[2])-$($Matches[3])", 'yyyy-M-dd', [cultureinfo]::InvariantCulture, 'None', [ref]$relDate)) {
+    Fail "VERSION '$Version' names a day that doesn't exist."
+}
+$today = Get-Date
+if ($relDate.Date -ne $today.Date) {
+    Write-Host "Note: VERSION $Version is dated $($relDate.ToString('yyyy-MM-dd')), and today on this PC is $($today.ToString('yyyy-MM-dd')). Release numbers follow the local day; continuing." -ForegroundColor Yellow
+}
 $tag = "v$Version"
 $commit = (Invoke-Git rev-parse HEAD | Out-String).Trim()
 $commitTime = [DateTimeOffset]::FromUnixTimeSeconds([long]((Invoke-Git log -1 --format=%ct HEAD | Out-String).Trim()))
@@ -85,6 +99,14 @@ if (-not $NoUpload) {
     if (-not $onRemote) { Fail "commit $commit is not on GitHub yet: push it first." }
     $existing = & $gitExe tag --list $tag
     if ($existing) { Fail "tag $tag exists already. Bump VERSION for a new release." }
+    # Updaters install only a higher number, so a new release must be above every earlier one (1.0.0 included).
+    $mine = [version]$Version
+    foreach ($t in (& $gitExe tag --list 'v*')) {
+        $tv = $null
+        if ([version]::TryParse($t.Substring(1), [ref]$tv) -and $tv -ge $mine) {
+            Fail "release $t is already at or above $Version, so updaters would not install it. Use a higher VERSION."
+        }
+    }
 }
 
 # ---------------------------------------------------------------- 2. PHP checks

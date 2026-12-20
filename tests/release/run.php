@@ -69,6 +69,23 @@ check(Release::allowed('1.2.3', '1.3.0', 'minor') && !Release::allowed('1.2.3', 
 check(Release::allowed('1.2.3', '2.0.0', 'major') && !Release::allowed('1.2.3', '1.2.3', 'major'), 'major level, same version');
 check(!Release::allowed('1.10.0', '1.9.9', 'major') && Release::allowed('1.9.9', '1.10.0', 'minor'), 'numeric compare, no downgrade');
 check(!Release::isVersion('1.2') && !Release::isVersion('01.2.3') && !Release::isVersion('1.2.3-beta') && Release::isVersion('10.0.1'), 'version format');
+// date releases (yyyy.Mdd.N, since 2026.1220.1)
+check(Release::isDateVersion('2026.1220.1') && Release::isDateVersion('2027.105.2') && Release::isDateVersion('2028.229.1')
+    && Release::isVersion('2026.1220.1'), 'date release format');
+check(!Release::isDateVersion('1.0.0') && !Release::isDateVersion('2026.1220.0') && !Release::isDateVersion('2026.1220.01')
+    && !Release::isDateVersion('2026.0105.1') && !Release::isDateVersion('2026.1232.1') && !Release::isDateVersion('2027.229.1')
+    && !Release::isDateVersion('2026.1301.1') && !Release::isDateVersion('2026.1220'), 'not date releases');
+check(Release::compare('2026.1220.1', '1.0.0') > 0 && Release::compare('2026.1220.2', '2026.1220.1') > 0
+    && Release::compare('2026.1221.1', '2026.1220.9') > 0 && Release::compare('2027.105.1', '2026.1231.3') > 0
+    && Release::compare('2026.1220.10', '2026.1220.9') > 0, 'date releases sort by day, then build');
+check(Release::allowed('1.0.0', '2026.1220.1', 'minor') && Release::allowed('1.0.0', '2026.1220.1', 'major')
+    && !Release::allowed('1.0.0', '2026.1220.1', 'patch'), '1.0.0 moves to date numbering at minor and major, not patch');
+check(Release::allowed('2026.1220.1', '2026.1220.2', 'patch') && !Release::allowed('2026.1220.2', '2026.1221.1', 'patch')
+    && !Release::allowed('2026.1231.1', '2027.101.1', 'patch'), 'patch: later builds of the same day only');
+check(Release::allowed('2026.1220.2', '2027.105.1', 'minor') && Release::allowed('2026.1220.2', '2027.105.1', 'major')
+    && !Release::allowed('2026.1220.2', '2026.1220.1', 'major') && !Release::allowed('2026.1220.1', '2026.1220.1', 'minor')
+    && !Release::allowed('2026.1220.1', '1.9.0', 'major') && !Release::allowed('2026.1220.1', '2026.1221.1', 'bogus'),
+    'minor and major: any newer date release, never older');
 
 // ---- signature
 $data = '{"version":"1.0.0"}';
@@ -220,6 +237,28 @@ exec(sprintf('php %s 2>&1', escapeshellarg("$root/bin/update.php")), $lines2, $r
 check($rc2 === 1 && str_contains(implode("\n", $lines2), 'works only in a release install'), 'bin/update.php in a git checkout refuses');
 exec(sprintf('MMCC_CONFIG=%s php %s 2>&1', escapeshellarg("$tmp/config.php"), escapeshellarg("$home/cron.php")), $lines3, $rc3);
 check($rc3 === 0 && str_contains(implode("\n", $lines3), '"challenges"'), 'cron entry shim runs bin/cron.php: ' . implode(' ', $lines3));
+
+// ---- move to date numbering: 1.1.5 -> 2026.1220.1 at the default level, then a same-day build at 'patch'
+build_release($root, $gh, '2026.1220.1', $privPem);
+publish_latest($gh, '2026.1220.1');
+[$code, $out] = $run(['auto_update_level' => 'patch']);
+check($code === 0 && str_contains($out, '2026.1220.1 is available') && Release::current($home) === '1.1.5', 'patch level holds back the first date release: ' . $out);
+[$code, $out] = $run(['auto_update_level' => 'minor']);
+check($code === 0 && $out === "MedManager Cloud updated from 1.1.5 to 2026.1220.1.\n" && Release::current($home) === '2026.1220.1', 'minor level moves to 2026.1220.1: ' . $out);
+check(Release::smoke($publicUrl, '2026.1220.1', 1) === null, 'site reports release 2026.1220.1');
+build_release($root, $gh, '2026.1220.2', $privPem);
+publish_latest($gh, '2026.1220.2');
+[$code, $out] = $run(['auto_update_level' => 'patch']);
+check($code === 0 && str_contains($out, 'updated from 2026.1220.1 to 2026.1220.2'), 'patch level installs a same-day build: ' . $out);
+build_release($root, $gh, '2026.1221.1', $privPem);
+publish_latest($gh, '2026.1221.1');
+[$code, $out] = $run(['auto_update_level' => 'patch']);
+check(str_contains($out, '2026.1221.1 is available') && Release::current($home) === '2026.1220.2', 'patch level holds back the next day: ' . $out);
+[$code, $out] = $run(['auto_update_level' => 'major']);
+check($code === 0 && str_contains($out, 'updated from 2026.1220.2 to 2026.1221.1'), 'major level installs the next day: ' . $out);
+$kept = array_map('basename', glob("$home/releases/*", GLOB_ONLYDIR) ?: []);
+sort($kept);
+check($kept === ['2026.1220.1', '2026.1220.2', '2026.1221.1'], 'pruning keeps the current and two older date releases, removes 1.1.5: ' . implode(' ', $kept));
 
 // ---- docroot files
 $ht = Release::docrootHtaccess('/mmcloud', true);

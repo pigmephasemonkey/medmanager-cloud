@@ -6,8 +6,11 @@ import {
   b64u, byteLength, Check, field, hashEquals, HttpError, isArr, phpEmpty, phpInt, phpJson, randomBytes, randomHex,
   sha256Hex, unb64u, utf8, values,
 } from './util';
+import RELEASE_FILE from '../../VERSION';
 
 export const VERSION = '1.0.0';
+/** The server release from the repository's VERSION file (yyyy.Mdd.N), bundled as text by the wrangler.jsonc rule. */
+export const RELEASE = RELEASE_FILE.trim();
 const DAY = 86400000;
 const RETENTION_MS = 60 * DAY;
 const MAX_PACKET_BYTES = 5 * 1024 * 1024;
@@ -918,7 +921,10 @@ export class App {
 
   private async serverInfo(): Promise<Result> {
     const k = await this.moveKey();
-    return { version: VERSION, url: this.publicUrl(), sign_pub: k?.spki ?? null, move: k !== null };
+    const out: Record<string, unknown> = { version: VERSION, url: this.publicUrl(), sign_pub: k?.spki ?? null, move: k !== null };
+    // Optional, informational, as in PHP's Move::serverInfo().
+    if (/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(RELEASE)) out.release = RELEASE;
+    return out;
   }
 
   /** Receipt: {"r": JSON string, "s": sig over "mmcc v1 move-receipt\n" + r}. */

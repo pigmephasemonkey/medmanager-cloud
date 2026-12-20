@@ -6,7 +6,7 @@
 //
 // servers.json is the file the apps load; servers.md is the same list for people. Edit servers.json
 // only, then run --write. The rules here are the ones the apps apply when they load the list
-// (MedManager.Core/Sync/ServerList.cs, koreader mmlib/cloud.lua): a list that passes here loads there.
+// (MedManager.Core/Sync/ServerList.cs and ServerAddress.cs, koreader mmlib/cloud.lua): a list that passes here loads there.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,14 +59,35 @@ export function check(text) {
   return problems;
 }
 
-/** The apps take only a plain https base address: no user, port is fine, no path but "/", no query or fragment. */
+/**
+ * The apps take only an https base address: the host (a port is fine), or the host and the folder the server is in
+ * (https://example.com/mmcloud: the cPanel installer in a subfolder, the WordPress plugin). No user, query or #, no
+ * trailing "/", no "." or ".." or empty folder, no "v1" folder (the server answers the first /v1/ in a path, and the
+ * list names the base, not the API), and only the characters a URL path takes as they are, or %XX. Written the way the
+ * apps keep it (MedManager.Core/Sync/ServerAddress.cs, koreader mmlib/cloud.lua normalize_url): scheme and host in lower
+ * case, no default port. Apps before folder addresses (MedManager 2026.1219.2 and older, the e-reader plugin of the same
+ * releases) leave such an entry out of their list; they still load the rest.
+ */
 export function urlProblem(url) {
   let u;
   try { u = new URL(url); } catch { return "isn't an address"; }
   if (u.protocol !== "https:") return "must start with https://";
-  if (u.username || u.password) return "can't hold a user name or password";
-  if (u.pathname !== "/" || u.search || u.hash) return "must be the server's base address (no path, query or #)";
-  if (url !== u.origin) return `must be written as ${u.origin}`;
+  if (u.username || u.password || url.includes("@")) return "can't hold a user name or password";
+  if (u.search || u.hash || url.includes("?") || url.includes("#")) return "can't hold a query or # (it's the server's base address)";
+  if (/[\\\s]/.test(url)) return "can't hold spaces or \\";
+  const at = url.indexOf("/", "https://".length);
+  const path = at < 0 ? "" : url.slice(at);
+  if (path !== "") {
+    const segs = path.slice(1).split("/");
+    if (segs[segs.length - 1] === "") return "must not end with / (write it as " + u.origin + path.replace(/\/+$/, "") + ")";
+    for (const seg of segs) {
+      if (seg === "" || seg === "." || seg === "..") return "has an empty, . or .. folder";
+      if (seg === "v1") return "can't hold a v1 folder (give the server's base address, without /v1)";
+      if (!/^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})+$/.test(seg)) return `has a folder name the apps won't take (${seg})`;
+    }
+  }
+  if (url !== u.origin + path) return `must be written as ${u.origin + path}`;
+  if (url.length > LIMITS.url) return `is over ${LIMITS.url} characters`;
   return null;
 }
 

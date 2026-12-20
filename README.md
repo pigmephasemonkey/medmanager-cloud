@@ -218,6 +218,12 @@ To add or change a server, edit `servers/servers.json`, run `node servers/build.
 the list with the same rules the apps use and writes `servers.md`) and `node tests/servers.mjs`. On
 `main`, the Server list workflow uploads both files to the `server-list` release.
 
+An entry's `url` is the server's base address: its host (`https://medmanager.example.org`, a port is fine) or, for a
+server in a website's folder (the cPanel installer in a subfolder, the WordPress plugin), the host and the folder
+(`https://example.com/mmcloud`), with no trailing `/` and without `/v1`. MedManager 2026.1219.2 and older (and its
+e-reader plugin) take only a host: they leave a folder entry out of their list and still load the rest, and their
+users can still type its address. So keep at least one host entry, and keep the default a host.
+
 ## Layout
 
 - `src/App.php`: the whole API (§7 of the protocol), `src/bootstrap.php`: config, DB, HTTP glue.

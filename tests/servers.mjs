@@ -23,7 +23,24 @@ refused(variant((d) => { d.updated = "14 Dec"; }), "a date that isn't YYYY-MM-DD
 refused(variant((d) => { d.servers = []; }), "no servers");
 refused(variant((d) => { d.servers[0].url = "http://medmanager.stealthit.ca"; }), "http");
 refused(variant((d) => { d.servers[0].url = "https://medmanager.stealthit.ca/"; }), "a trailing slash (not the written form)");
-refused(variant((d) => { d.servers[0].url = "https://medmanager.stealthit.ca/v1"; }), "a path");
+refused(variant((d) => { d.servers[0].url = "https://medmanager.stealthit.ca/v1"; }), "the API's address (/v1)");
+// a server in a website's folder (the cPanel installer in a subfolder, the WordPress plugin)
+const folder = (url) => variant((d) => { d.servers.push({ name: "In a folder", url, type: "php", operator: "Someone" }); });
+ok(check(folder("https://example.org/mmcloud")).length === 0, "a server in a folder is listed: " + check(folder("https://example.org/mmcloud")).join("; "));
+ok(check(folder("https://example.org:8443/sites/family/mm-cloud_2.0~x")).length === 0, "nested folders, a port and URL characters");
+ok(check(folder("https://example.org/mm%20cloud")).length === 0, "a %XX escape");
+ok(check(folder("https://medmanager.stealthit.ca/mmcloud")).length === 0, "a folder on a listed host is another server");
+refused(folder("https://example.org/mmcloud/"), "a folder with a trailing slash");
+refused(folder("https://example.org/mmcloud/v1"), "a folder server's API address");
+refused(folder("https://example.org/v1/mmcloud"), "a v1 folder before the end");
+refused(folder("https://example.org/a/../mmcloud"), "a .. folder");
+refused(folder("https://example.org/./mmcloud"), "a . folder");
+refused(folder("https://example.org//mmcloud"), "an empty folder");
+refused(folder("https://example.org/mm cloud"), "a space");
+refused(folder("https://example.org/mm%zzcloud"), "a broken escape");
+refused(folder("https://example.org/mm<cloud>"), "< and >");
+refused(folder("https://Example.org/mmcloud"), "an upper case host before a folder");
+refused(folder("https://example.org/mmcloud?x=1"), "a folder with a query");
 refused(variant((d) => { d.servers[0].url = "https://a@medmanager.stealthit.ca"; }), "a user name");
 refused(variant((d) => { d.servers[0].url = "https://medmanager.stealthit.ca?x=1"; }), "a query");
 refused(variant((d) => { d.servers[1].url = d.servers[0].url; }), "the same address twice");

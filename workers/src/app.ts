@@ -16,6 +16,7 @@ const RETENTION_MS = 60 * DAY;
 const MAX_PACKET_BYTES = 5 * 1024 * 1024;
 const GROUP_QUOTA_BYTES = 500 * 1024 * 1024;
 const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey', 'request'];
+const DEVICE_KINDS = ['desktop', 'android64', 'android32', 'ereader', 'other']; // PUT /v1/devices/self/kind
 // a request for missing pictures or records (§3.4): small, and the one kind a view-only device may send
 const MAX_REQUEST_BYTES = 64 * 1024;
 /**
@@ -200,6 +201,7 @@ export class App {
     if (m === 'GET' && r === 'devices') return this.devices();
     if (m === 'PUT' && r === 'devices/self') return this.deviceRename(this.json(body));
     if (m === 'POST' && r === 'devices/self/resynced') return this.deviceResynced();
+    if (m === 'PUT' && r === 'devices/self/kind') return this.deviceKind(this.json(body));
     if (m === 'POST' && (mm = /^devices\/([0-9a-f]{32})\/revoke$/.exec(r))) return this.deviceRevoke(mm[1]);
     if (m === 'POST' && r === 'packets') return this.packetUpload(body);
     if (m === 'GET' && r === 'packets') return this.packetFetch(q);
@@ -525,10 +527,10 @@ export class App {
   private async deviceList(): Promise<Row[]> {
     const gid = this.dev.group_id;
     const rows = await this.all(
-      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, rotate_request
+      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, kind, holds_all, rotate_request
        FROM devices WHERE group_id = ? AND status <> 'pending'
        UNION ALL
-       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL
+       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL, NULL, NULL
        FROM retired_devices WHERE group_id = ? ORDER BY created, id`,
       gid, gid,
     );
@@ -542,6 +544,7 @@ export class App {
       r.created = Number(r.created);
       r.last_seen = r.last_seen === null ? null : Number(r.last_seen);
       r.resync_since = r.resync_since === null ? null : Number(r.resync_since);
+      r.holds_all = r.holds_all === null ? null : Number(r.holds_all) === 1;
     }
     return rows;
   }
@@ -562,6 +565,16 @@ export class App {
     const name = this.str(input, 'name', B64U);
     if (byteLength(name) > 2000) throw new HttpError(400, 'bad_field', 'name');
     await this.run('UPDATE devices SET name = ? WHERE id = ?', name, this.dev.id);
+    return { ok: true };
+  }
+
+  /** What this device is, for choosing who sends a full copy (PROTOCOL.md §6 step 6). View-only devices too. */
+  private async deviceKind(input: Json): Promise<Result> {
+    const kind = field(input, 'kind');
+    if (typeof kind !== 'string' || !DEVICE_KINDS.includes(kind)) throw new HttpError(400, 'bad_field', 'bad or missing field: kind');
+    const all = field(input, 'holds_all');
+    if (typeof all !== 'boolean') throw new HttpError(400, 'bad_field', 'bad or missing field: holds_all');
+    await this.run('UPDATE devices SET kind = ?, holds_all = ? WHERE id = ?', kind, all ? 1 : 0, this.dev.id);
     return { ok: true };
   }
 
@@ -921,7 +934,8 @@ export class App {
 
   private async serverInfo(): Promise<Result> {
     const k = await this.moveKey();
-    const out: Record<string, unknown> = { version: VERSION, url: this.publicUrl(), sign_pub: k?.spki ?? null, move: k !== null };
+    const out: Record<string, unknown> = { version: VERSION, url: this.publicUrl(), sign_pub: k?.spki ?? null, move: k !== null,
+      device_kind: true }; // PUT /v1/devices/self/kind and "kind"/"holds_all" in GET /v1/devices
     // Optional, informational, as in PHP's Move::serverInfo().
     if (/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(RELEASE)) out.release = RELEASE;
     return out;

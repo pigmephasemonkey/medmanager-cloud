@@ -147,7 +147,7 @@ async function pair(approver, nw, viewOnly, group, ip = IP) {
   check(st2 === 400 && e2.error === 'bad_field' && e2.message === 'bad or missing field: device', 'bad field message');
   // A server without a move key (PROTOCOL.md §11) says so and refuses the move endpoints.
   const [sst, si] = await call('GET', '/v1/server');
-  check(sst === 200 && si.version === '1.0.0' && si.move === false && si.sign_pub === null, 'server info without a move key ' + JSON.stringify(si));
+  check(sst === 200 && si.version === '1.0.0' && si.move === false && si.sign_pub === null && si.device_kind === true, 'server info without a move key ' + JSON.stringify(si));
   // "release" is informational: both servers report the repository's VERSION file (yyyy.Mdd.N since 2026.1220.1).
   const release = readFileSync(new URL('../../VERSION', import.meta.url), 'utf8').trim();
   check(si.release === release, `server info release ${JSON.stringify(si)}, expected ${release}`);
@@ -205,7 +205,7 @@ await pair(a, v, true, group);
   check(byId[a.id].name === 'QUJD' && byId[b.id].name === null && byId[v.id].view_only === true && byId[b.id].approved_by === a.id, 'device fields');
   check(typeof byId[b.id].created === 'number' && typeof byId[b.id].resync_since === 'number' && byId[a.id].resync_since === null, 'device number fields');
   const keys = Object.keys(r.devices[0]).join(',');
-  check(keys === 'id,sign_pub,dh_pub,name,status,view_only,approved_by,approval,replaced_by,needs_resync,resync_since,created,last_seen', 'device keys ' + keys);
+  check(keys === 'id,sign_pub,dh_pub,name,status,view_only,approved_by,approval,replaced_by,needs_resync,resync_since,created,last_seen,kind,holds_all', 'device keys ' + keys);
   check((await call('POST', '/v1/pairing', { code_hash: sha256('x') }, v))[1].error === 'view_only', 'view-only cannot start pairing');
 }
 
@@ -404,6 +404,37 @@ let pid1;
   check((await call('POST', `/v1/devices/${z.id}/revoke`, null, x))[0] === 200, 'revoke z');
   const rev5 = (await call('GET', '/v1/devices', null, y))[1].rev;
   check(rev5 !== rev4 && (await call('GET', '/v1/packets?peek=1', null, y))[1].devices_rev === rev5, 'revoking a device changes rev');
+}
+
+// ---- device kind: PUT /v1/devices/self/kind, "kind" and "holds_all" in GET /v1/devices (PROTOCOL.md §6 step 6)
+{
+  const list = async () => (await call('GET', '/v1/devices', null, a))[1];
+  let r = await list();
+  check(r.devices.every((d) => d.kind === null && d.holds_all === null), 'no kind reported yet ' + JSON.stringify(r.devices.map((d) => [d.kind, d.holds_all])));
+  const rev = r.rev;
+  let [st, k] = await call('PUT', '/v1/devices/self/kind', { kind: 'android32', holds_all: false }, v);
+  check(st === 200 && JSON.stringify(k) === '{"ok":true}', 'view-only device reports its kind ' + JSON.stringify(k));
+  check((await call('PUT', '/v1/devices/self/kind', { kind: 'desktop', holds_all: true }, b))[0] === 200, 'writer reports its kind');
+  r = await list();
+  const byId = Object.fromEntries(r.devices.map((d) => [d.id, d]));
+  check(byId[v.id].kind === 'android32' && byId[v.id].holds_all === false && byId[b.id].kind === 'desktop' && byId[b.id].holds_all === true
+    && byId[a.id].kind === null && byId[a.id].holds_all === null, 'kinds listed ' + JSON.stringify([byId[v.id], byId[b.id]].map((d) => [d.kind, d.holds_all])));
+  check(r.rev !== rev && (await call('GET', '/v1/packets?peek=1', null, a))[1].devices_rev === r.rev, 'kind changes rev');
+  const rev2 = r.rev;
+  check((await call('PUT', '/v1/devices/self/kind', { kind: 'desktop', holds_all: true }, b))[0] === 200 && (await list()).rev === rev2, 'same kind again: same rev');
+  for (const kind of ['other', 'ereader', 'android64']) {
+    check((await call('PUT', '/v1/devices/self/kind', { kind, holds_all: true }, v))[0] === 200, 'kind ' + kind);
+  }
+  check((await list()).devices.find((d) => d.id === v.id).kind === 'android64', 'the last report wins');
+  const rev3 = (await list()).rev;
+  for (const bad of [{ kind: 'tablet', holds_all: true }, { holds_all: true }, { kind: 'desktop' }, { kind: 'desktop', holds_all: 1 },
+    { kind: 'desktop', holds_all: 'true' }, { kind: null, holds_all: true }, { kind: 'Desktop', holds_all: false }, []]) {
+    [st, k] = await call('PUT', '/v1/devices/self/kind', bad, b);
+    check(st === 400 && k.error === 'bad_field', 'bad kind body ' + JSON.stringify(bad) + ' ' + JSON.stringify(k));
+  }
+  check((await call('PUT', '/v1/devices/self/kind', 'not json', b))[1].error === 'bad_json', 'kind: bad json');
+  check((await list()).rev === rev3, 'refused reports change nothing');
+  check((await call('PUT', '/v1/devices/self/kind', { kind: 'desktop', holds_all: true }))[0] === 401, 'kind needs a token');
 }
 
 // ---- backup

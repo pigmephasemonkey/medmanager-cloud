@@ -329,6 +329,17 @@ CREATE TABLE sync_picture_sent (id TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KE
    `"resync":true` by `GET /v1/packets` (packets expired) has the same flag and gets a snapshot the same way.
    The server stamps `resync_since` (ms) whenever it sets the flag. A sender skips a device it sent a
    snapshot to in the last hour, unless `resync_since` is later than that send.
+   Who sends (servers with `"device_kind":true` in `GET /v1/server`): each device reports what it is with
+   `PUT /v1/devices/self/kind` when its row's `kind`/`holds_all` differ (C# desktop and PowerShell app `desktop`,
+   Android `android64`/`android32` by process bitness, KOReader `ereader`; `holds_all` = it has every record and
+   full picture: not waiting for its first full copy, not skipping pictures; a 404 means an older server: stop
+   asking it). For each device T waiting for a full copy, the candidates are the approved, trusted, not view-only devices
+   other than T seen in the last 15 minutes (`last_seen`; the deciding device counts itself as seen now). Rank =
+   kind (`desktop` 0, `android64` 1, `other` or none 2, `android32` 3, `ereader` 4), + 10 when `holds_all` is
+   false; ties by lower device id. A device at position p (0 = best) sends T's copy once
+   `now - resync_since` ≥ p × 10 minutes (`resync_since` null counts as 0), within the hourly limit above. So the
+   best online device sends at once, the next only if T still waits 10 minutes later. A move carries no `kind`:
+   devices report again on the new server.
 
 Rekey (after a revoke): a non-view-only device makes a new `GK`, calls `POST /v1/groups/epoch`, and
 sends one `rekey` packet per remaining device (`to` = that device). Its `c` is sealed with
@@ -365,7 +376,7 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
-| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen"}],"self","rev"}`; `rev`: see below |
+| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen","kind","holds_all"}],"self","rev"}`; `rev`: see below. `kind` (string) and `holds_all` (bool) are what the device last reported, null before that and on retired rows (servers with `"device_kind":true`) |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
 | `POST /v1/admin/purge` | cron key | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
@@ -375,6 +386,7 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/packets/ack` | token | `{"pids":[...]}` |
 | `POST /v1/packets/skip` | token | `{"kinds":["picture","thumb"]}`: ack every waiting packet of those kinds without downloading |
 | `POST /v1/devices/self/resynced` | token | Clear the resync flag after applying a snapshot |
+| `PUT /v1/devices/self/kind` | token | Any approved device, view-only too: `{"kind":"desktop"\|"android64"\|"android32"\|"ereader"\|"other","holds_all":bool}` → `{"ok":true}`; anything else 400 `bad_field`. Who sends a full copy: §6 step 6 |
 | `PUT /v1/backup` | token | `{"token_hash", "blob"}` (recovery backup) |
 | `POST /v1/backup/fetch` | none (rate limited) | `{"group","token"}` → `{"blob","kdf"}` |
 | `DELETE /v1/backup` | token | Remove backup |
@@ -386,7 +398,7 @@ Moving a group to another server and changing a device's key: §11.
 - `rev` (in `GET /v1/devices`) and `devices_rev` (in a peek answer) are the same string: the lowercase hex
   SHA-256 of the JSON of the device list exactly as `GET /v1/devices` returns it to this device (with this
   device's own `rotate` field when present), with every `last_seen` removed. It changes whenever anything in the
-  list a client shows or checks changes (pairing, approval, rename, revoke, key change, resync flag), and not when
+  list a client shows or checks changes (pairing, approval, rename, revoke, key change, resync flag, reported kind), and not when
   only `last_seen` does. Each server computes it its own way: compare it only with the last value from the same
   server address.
 - `peek=1` (also `peek=true`) answers whether anything of `kinds` waits, without sending envelopes (`limit` is
@@ -436,6 +448,7 @@ Each server that takes part has a P-256 key `MOVE_KEY` (PHP `move_key`, base64ur
 its own address `public_url` (Workers `PUBLIC_URL`). `GET /v1/server` (no auth) →
 `{"version","url","sign_pub","move":true}`; without both values `{"sign_pub":null,"move":false}`, and
 every `/v1/move/*` endpoint answers `501 move_unsupported`.
+`"device_kind":true` (always, on servers that have it) says the server takes `PUT /v1/devices/self/kind` (§7.3).
 The answer may also carry `"release"`, the server software release (e.g. `"2026.1220.1"`, the repository's
 `VERSION` file, numbered by date like the app since 2026.1220.1; earlier `"1.0.0"`); it is informational, and clients
 don't need it.

@@ -128,7 +128,7 @@ async function pair(base, g, approver, nw, viewOnly = false) {
 const info = {};
 for (const base of [OLD, NEW]) {
   const [st, r] = await call(base, 'GET', '/v1/server');
-  check(st === 200 && r.move === true && r.url === base && typeof r.sign_pub === 'string' && r.version === '1.0.0', 'server info ' + base + ' ' + j(r));
+  check(st === 200 && r.move === true && r.device_kind === true && r.url === base && typeof r.sign_pub === 'string' && r.version === '1.0.0', 'server info ' + base + ' ' + j(r));
   info[base] = r;
 }
 
@@ -278,6 +278,9 @@ async function fullGroup() {
   const swap = await makeOrder(g, g.a, { edit: (o) => ([o.from, o.to] = [o.to, o.from]) });
   err(await call(OLD, 'POST', '/v1/move/prepare-out', swap.w, g.a), 'wrong_server', 'prepare-out: from must be this server');
 
+  // a reported kind stays on the old server: the order carries none (devices report again on the new one)
+  check((await call(OLD, 'PUT', '/v1/devices/self/kind', { kind: 'desktop', holds_all: true }, g.a))[0] === 200, 'kind on the old server');
+
   // a pending pairing is cancelled by the freeze
   const pend = new Dev();
   const code = 'PEND' + randomInt(100000, 999999);
@@ -344,6 +347,7 @@ async function fullGroup() {
   const pick = (x) => ({ id: x.id, sign_pub: x.sign_pub, dh_pub: x.dh_pub, name: x.name, status: x.status, view_only: x.view_only, approved_by: x.approved_by, approval: x.approval, replaced_by: x.replaced_by ?? null, created: x.created });
   check(j(nl.devices.map(pick).sort((x, y) => x.id.localeCompare(y.id))) === j([...m.order.devices].sort((x, y) => x.id.localeCompare(y.id))), 'new server lists exactly the order\'s devices');
   check(nl.devices.find((d) => d.id === g.c.id)?.needs_resync === true && nl.devices.find((d) => d.id === g.b.id)?.needs_resync === false, 'resync flag only for the listed device');
+  check(nl.devices.every((d) => d.kind === null && d.holds_all === null), 'a move carries no device kind ' + j(nl.devices.map((d) => [d.kind, d.holds_all])));
   const [, gs] = await call(NEW, 'GET', '/v1/groups/self', null, g.a);
   check(gs.group === g.group && gs.epoch === 1 && j(gs.kdf) === j(g.kdf), 'same group id, epoch and kdf');
   const [bst, bk] = await call(NEW, 'POST', '/v1/backup/fetch', { group: g.group, token: g.backupToken }, null, now, freshIp());
@@ -465,6 +469,7 @@ async function fullGroup() {
   check((await login(NEW, g.a))[0] === 200, 'the initiator signs in on the new server');
   const [, nl] = await call(NEW, 'GET', '/v1/devices', null, g.a);
   check(nl.devices.some((d) => d.id === y.id && d.status === 'revoked') && nl.devices.some((d) => d.id === x.id && d.status === 'rotated'), 'retired rows are listed with the group');
+  check(nl.devices.filter((d) => d.status !== 'approved').every((d) => 'kind' in d && d.kind === null && 'holds_all' in d && d.holds_all === null), 'retired rows have no kind');
   const [, other] = await call(NEW, 'GET', '/v1/devices', null, (await login(NEW, y), y));
   check(other.devices?.length === 1 && other.devices[0].status === 'approved', 'y\'s own group on the new server is untouched');
 }

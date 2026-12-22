@@ -167,6 +167,8 @@ final class App
                 return $this->deviceRename($this->json($body));
             case $m === 'POST' && $r === 'devices/self/resynced':
                 return $this->deviceResynced();
+            case $m === 'PUT' && $r === 'devices/self/kind':
+                return $this->deviceKind($this->json($body));
             case $m === 'POST' && preg_match('#^devices/([0-9a-f]{32})/revoke$#', $r, $mm) === 1:
                 return $this->deviceRevoke($mm[1]);
             case $m === 'POST' && $r === 'packets':
@@ -627,10 +629,10 @@ final class App
     private function deviceList(): array
     {
         $gid = $this->device['group_id'];
-        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, rotate_request
+        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, kind, holds_all, rotate_request
                           FROM devices WHERE group_id = ? AND status <> \'pending\'
                           UNION ALL
-                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL
+                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL, NULL, NULL
                           FROM retired_devices WHERE group_id = ? ORDER BY created, id',
             [$gid, $gid])->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
@@ -643,6 +645,7 @@ final class App
             $r['created'] = (int) $r['created'];
             $r['last_seen'] = $r['last_seen'] === null ? null : (int) $r['last_seen'];
             $r['resync_since'] = $r['resync_since'] === null ? null : (int) $r['resync_since'];
+            $r['holds_all'] = $r['holds_all'] === null ? null : (int) $r['holds_all'] === 1;
         }
         unset($r);
         return $rows;
@@ -669,6 +672,23 @@ final class App
             throw new HttpError(400, 'bad_field', 'name');
         }
         $this->q('UPDATE devices SET name = ? WHERE id = ?', [$name, $this->device['id']]);
+        return ['ok' => true];
+    }
+
+    private const DEVICE_KINDS = ['desktop', 'android64', 'android32', 'ereader', 'other'];
+
+    /** What this device is, for choosing who sends a full copy (PROTOCOL.md §6 step 6). View-only devices too. */
+    private function deviceKind(array $in): array
+    {
+        $kind = $in['kind'] ?? null;
+        if (!is_string($kind) || !in_array($kind, self::DEVICE_KINDS, true)) {
+            throw new HttpError(400, 'bad_field', 'bad or missing field: kind');
+        }
+        $all = $in['holds_all'] ?? null;
+        if (!is_bool($all)) {
+            throw new HttpError(400, 'bad_field', 'bad or missing field: holds_all');
+        }
+        $this->q('UPDATE devices SET kind = ?, holds_all = ? WHERE id = ?', [$kind, $all ? 1 : 0, $this->device['id']]);
         return ['ok' => true];
     }
 

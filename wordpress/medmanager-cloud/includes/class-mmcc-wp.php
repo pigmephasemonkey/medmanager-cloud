@@ -70,10 +70,28 @@ final class MMCC_WP
         return self::site_root() . '/' . ($folder === null ? self::folder() : $folder);
     }
 
-    /** The address to enter in MedManager's Cloud Connect. */
+    /**
+     * https or http for the server address, kept in an option: home_url() follows the scheme of the current request,
+     * so on a site whose "home" is http:// but that is also served over https the address (public_url, which move
+     * orders name) flipped with whichever admin page loaded last. Once https, it stays https.
+     */
+    public static function scheme()
+    {
+        $s = (string) get_option('mmcc_scheme', '');
+        $home = (string) get_option('home', home_url('/'));
+        $https = strpos($home, 'https://') === 0 || (function_exists('is_ssl') && is_ssl());
+        if ($s !== 'https' && ($https || $s === '')) {
+            $s = $https ? 'https' : 'http';
+            update_option('mmcc_scheme', $s, false);
+        }
+        return $s;
+    }
+
+    /** The address to enter in MedManager's Cloud Connect: the site's stored home address, the folder, and scheme(). */
     public static function server_url($folder = null)
     {
-        return rtrim(home_url('/' . ($folder === null ? self::folder() : $folder)), '/');
+        $home = rtrim((string) get_option('home', home_url('/')), '/');
+        return preg_replace('#^https?://#i', self::scheme() . '://', $home) . '/' . ($folder === null ? self::folder() : $folder);
     }
 
     public static function level()
@@ -164,8 +182,9 @@ final class MMCC_WP
         $dsn = 'mysql:' . ($socket ? 'unix_socket=' . $socket : 'host=' . ($host ?: 'localhost') . ($port ? ';port=' . (int) $port : ''))
             . ';dbname=' . DB_NAME . ';charset=utf8mb4';
         $prefix = $wpdb->prefix . 'mmcc_';
-        if (!preg_match('/^[A-Za-z0-9_]{1,20}$/', $prefix)) {
-            $prefix = 'mmcc_';
+        if (!preg_match('/^[A-Za-z0-9_]{1,32}$/', $prefix)) {
+            // A prefix of its own for this site, never a shared "mmcc_": two sites in one database would share tables
+            $prefix = 'mmcc' . substr(hash('sha256', (string) $wpdb->prefix), 0, 8) . '_';
         }
         return array('dsn' => $dsn, 'user' => DB_USER, 'pass' => DB_PASSWORD, 'table_prefix' => $prefix);
     }
@@ -195,7 +214,11 @@ final class MMCC_WP
         $c = is_array($c) ? $c : array();
         $want = $c;
         if (get_option('mmcc_db_mode', 'wordpress') === 'wordpress') {
-            $want = array_merge($want, self::wordpress_db());
+            $db = self::wordpress_db();
+            if (!empty($c['table_prefix'])) {
+                unset($db['table_prefix']); // the tables are where they were made: a prefix, once set, stays
+            }
+            $want = array_merge($want, $db);
         }
         foreach (array('server_key', 'cron_key') as $k) {
             if (empty($want[$k])) {
@@ -234,7 +257,7 @@ final class MMCC_WP
     {
         $base = (string) parse_url(self::server_url($folder), PHP_URL_PATH);
         $base = '/' . trim($base, '/') . '/';
-        $https = strpos(home_url('/'), 'https://') === 0;
+        $https = self::scheme() === 'https';
         return "# MedManager Cloud Connect server (" . self::MARK . "): only /v1/ is answered, by index.php.\n"
             . "# WordPress's rewrite rules don't apply in this folder, so WordPress doesn't load for these requests.\n"
             . "RewriteEngine On\nRewriteBase $base\n"
@@ -249,7 +272,13 @@ final class MMCC_WP
         $dir = self::folder_path();
         if (is_dir($dir)) {
             $idx = (string) @file_get_contents("$dir/index.php");
-            if (is_file("$dir/index.php") && strpos($idx, self::MARK) === false) {
+            $ours = is_file("$dir/index.php") && strpos($idx, self::MARK) !== false;
+            // Not ours: only an empty folder is taken (its .htaccess would be replaced and its files hidden by the 404 rule)
+            $others = array_diff((array) @scandir($dir), array('.', '..'));
+            if (strpos((string) @file_get_contents("$dir/.htaccess"), self::MARK) !== false) {
+                $others = array_diff($others, array('.htaccess'));
+            }
+            if (!$ours && $others !== array()) {
                 return new WP_Error('mmcc_folder', sprintf('The folder %s exists and is not the plugin\'s. Choose another folder name in Settings > MedManager Cloud.', $dir));
             }
         } elseif (!wp_mkdir_p($dir)) {
@@ -491,6 +520,40 @@ final class MMCC_WP
             delete_option('mmcc_latest');
             self::ensure_config();
             self::ensure_folder();
+            self::check_server();
         }
+    }
+
+    /**
+     * After an update: GET <server address>/v1/server must answer as this release. A failure is kept in the option
+     * mmcc_update_error, which the Settings page shows until a later check passes (the cPanel install switches back
+     * by itself; here the previous plugin version is in WordPress's own backups or the release list on GitHub).
+     * @return string|null null when the server answers, else the reason
+     */
+    public static function check_server()
+    {
+        if (!function_exists('wp_remote_get')) {
+            return null;
+        }
+        $want = self::version();
+        $err = null;
+        $r = wp_remote_get(self::server_url() . '/v1/server', array('timeout' => 15, 'redirection' => 2));
+        if (is_wp_error($r)) {
+            $err = $r->get_error_message();
+        } else {
+            $j = json_decode((string) wp_remote_retrieve_body($r), true);
+            $code = (int) wp_remote_retrieve_response_code($r);
+            if ($code !== 200 || !is_array($j) || !isset($j['version'])) {
+                $err = "GET /v1/server answered HTTP $code, not like a Cloud Connect server";
+            } elseif ($want !== '' && isset($j['release']) && $j['release'] !== $want) {
+                $err = "GET /v1/server reports release {$j['release']}, expected $want";
+            }
+        }
+        if ($err === null) {
+            delete_option('mmcc_update_error');
+        } else {
+            update_option('mmcc_update_error', sprintf('After the update to %s the sync server does not answer: %s', $want, $err), false);
+        }
+        return $err;
     }
 }

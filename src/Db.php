@@ -16,8 +16,16 @@ final class PrefixedPdo extends \PDO
 {
     public const TABLES = ['backups', 'challenges', 'deliveries', 'devices', 'moved_devices', 'moves', 'packets',
         'pairings', 'rate_limits', 'retired_devices', 'schema_migrations', 'sync_groups', 'tokens'];
-    /** Letters, digits and _, at most 20 characters, so prefixed names stay under MySQL's 64. */
-    public const PREFIX_RE = '/^[A-Za-z0-9_]{1,20}$/D';
+    /** Letters, digits and _, at most 32 characters, so prefixed names stay under MySQL's 64 (the longest is 17). */
+    public const PREFIX_RE = '/^[A-Za-z0-9_]{1,32}$/D';
+    /**
+     * One column per table that only this server's table of that name has: WordPress's uninstall drops a table only
+     * when it has its column (another program's "devices" or "tokens" table in the same database is left alone).
+     */
+    public const OWN_COLUMNS = ['backups' => 'blob_enc', 'challenges' => 'challenge', 'deliveries' => 'acked', 'devices' => 'sign_pub',
+        'moved_devices' => 'order_hash', 'moves' => 'order_hash', 'packets' => 'packet_id', 'pairings' => 'code_hash',
+        'rate_limits' => 'window_start', 'retired_devices' => 'replaced_by', 'schema_migrations' => 'applied', 'sync_groups' => 'kdf',
+        'tokens' => 'token_hash'];
 
     private string $prefix;
     private string $re;
@@ -25,7 +33,7 @@ final class PrefixedPdo extends \PDO
     public function __construct(string $dsn, ?string $user, ?string $pass, array $options, string $prefix)
     {
         if (preg_match(self::PREFIX_RE, $prefix) !== 1) {
-            throw new \InvalidArgumentException('table_prefix: letters, digits and _ only, at most 20');
+            throw new \InvalidArgumentException('table_prefix: letters, digits and _ only, at most 32');
         }
         parent::__construct($dsn, $user, $pass, $options);
         $this->prefix = $prefix;

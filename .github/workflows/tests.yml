@@ -49,8 +49,9 @@ jobs:
         run: php tests/migrations.php
       - name: PHP server tests
         run: php tests/run.php && MMCC_TEST_PREFIX=wp_mmcc_ php tests/run.php
-      - name: Releases, updater, installer, WordPress plugin
-        run: php tests/release/run.php
+      - name: Releases and updater, WordPress plugin
+        run: php tests/release/run.php && php tests/release/wordpress.php
+      # (tests/release/installer.php needs root on a local MariaDB socket for its fake cPanel: run it by hand.)
       - name: Server list, deploy script, version copy
         run: node tests/servers.mjs && node tests/api/deploy-script.mjs && node tests/version.mjs
       - name: Workers typecheck

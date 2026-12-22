@@ -23,8 +23,15 @@ if ((int) get_option('mmcc_delete_data', 0) === 1) {
         try {
             $db = new PDO($c['dsn'], $c['user'], $c['pass'], array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
             $prefix = (string) ($c['table_prefix'] ?? '');
+            // Only tables that are this server's: the name, and a column only ours has (a separate database without a
+            // prefix may hold another program's "devices" or "tokens").
+            $has = $db->prepare('SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
             foreach (\MmCloud\PrefixedPdo::TABLES as $t) {
-                $db->exec('DROP TABLE IF EXISTS `' . $prefix . $t . '`');
+                $own = \MmCloud\PrefixedPdo::OWN_COLUMNS[$t] ?? null;
+                $has->execute(array($prefix . $t, (string) $own));
+                if ($own !== null && (int) $has->fetchColumn() === 1) {
+                    $db->exec('DROP TABLE IF EXISTS `' . $prefix . $t . '`');
+                }
             }
         } catch (Throwable $e) {
             error_log('MedManager Cloud uninstall: could not drop the tables: ' . $e->getMessage());
@@ -38,6 +45,7 @@ if ((int) get_option('mmcc_delete_data', 0) === 1) {
         delete_option($o);
     }
 }
-foreach (array('mmcc_folder', 'mmcc_auto_update_level', 'mmcc_delete_data', 'mmcc_latest', 'mmcc_last_cleanup', 'mmcc_folder_error') as $o) {
+foreach (array('mmcc_folder', 'mmcc_auto_update_level', 'mmcc_delete_data', 'mmcc_latest', 'mmcc_last_cleanup', 'mmcc_folder_error',
+    'mmcc_update_error', 'mmcc_scheme') as $o) {
     delete_option($o);
 }

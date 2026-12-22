@@ -86,8 +86,8 @@ final class MMCC_WP_Admin
                 $pass = (string) ($c['pass'] ?? ''); // empty field: keep the stored password
             }
             if (!preg_match('/^[A-Za-z0-9_.:\[\]\/-]{1,255}$/', $host) || !preg_match('/^[A-Za-z0-9_$-]{1,64}$/', $name) || $user === ''
-                || ($prefix !== '' && !preg_match('/^[A-Za-z0-9_]{1,20}$/', $prefix))) {
-                self::back('Database: check the host, name, user and table prefix (letters, digits and _, at most 20).', 'error');
+                || ($prefix !== '' && !preg_match('/^[A-Za-z0-9_]{1,32}$/', $prefix))) {
+                self::back('Database: check the host, name, user and table prefix (letters, digits and _, at most 32).', 'error');
             }
             $dsn = 'mysql:' . (strpos($host, '/') === 0 ? 'unix_socket=' . $host
                 : 'host=' . preg_replace('/:\d+$/', '', $host) . (preg_match('/:(\d+)$/', $host, $m) ? ';port=' . $m[1] : ''))
@@ -191,6 +191,9 @@ final class MMCC_WP_Admin
             return;
         }
         if ($err = get_option('mmcc_folder_error')) {
+            echo '<div class="notice notice-error"><p>' . esc_html($err) . '</p></div>';
+        }
+        if ($err = get_option('mmcc_update_error')) {
             echo '<div class="notice notice-error"><p>' . esc_html($err) . '</p></div>';
         }
         list($ok, $msg) = self::status();

@@ -84,6 +84,10 @@ function wp_clear_scheduled_hook($h) { unset($GLOBALS['opts']['cron:' . $h]); }
 function is_wp_error($x) { return $x instanceof WP_Error; }
 function wp_die($m) { throw new RuntimeException('wp_die: ' . $m); }
 function esc_html($s) { return htmlspecialchars((string) $s); }
+function is_ssl() { return $GLOBALS['ssl'] ?? true; }
+function wp_remote_get($url, $o = []) { $GLOBALS['remote'][] = $url; return $GLOBALS['remote_answer']; }
+function wp_remote_retrieve_body($r) { return $r['body'] ?? ''; }
+function wp_remote_retrieve_response_code($r) { return $r['response']['code'] ?? 0; }
 class WP_Error { public function __construct(public $code = '', public $msg = '') {} public function get_error_message() { return $this->msg; } }
 
 $_SERVER['DOCUMENT_ROOT'] = $siteRoot;
@@ -141,14 +145,48 @@ check(is_array(get_option('mmcc_last_cleanup')['result'] ?? null), 'hourly clean
 $GLOBALS['opts']['mmcc_db_mode'] = 'wordpress';
 check(str_starts_with(MMCC_WP::wordpress_db()['dsn'], 'mysql:host=localhost;dbname=mmcc_test'), 'DB_HOST localhost');
 $GLOBALS['wpdb']->prefix = 'wp-weird-very-long-prefix_';
-check(MMCC_WP::wordpress_db()['table_prefix'] === 'mmcc_', 'unusable WordPress prefix falls back to mmcc_');
+check(MMCC_WP::wordpress_db()['table_prefix'] === 'mmcc' . substr(hash('sha256', 'wp-weird-very-long-prefix_'), 0, 8) . '_',
+    'unusable WordPress prefix: a prefix of the site\'s own, not a shared mmcc_ (PHP-13)');
+$GLOBALS['wpdb']->prefix = 'wp_hardened_0123456789abcd_';
+check(MMCC_WP::wordpress_db()['table_prefix'] === 'wp_hardened_0123456789abcd_mmcc_', 'a long WordPress prefix (27 characters) is kept');
+check(MMCC_WP::ensure_config() === true && (require $cfgPath)['table_prefix'] === 'wp_mmcc_', 'an existing config keeps its table prefix');
 $GLOBALS['wpdb']->prefix = 'wp_';
+
+// ---- PHP-12: the address keeps its scheme, whatever the scheme of the admin page that loads
+$GLOBALS['opts']['home'] = 'http://example.test';
+unset($GLOBALS['opts']['mmcc_scheme']);
+$GLOBALS['ssl'] = true;
+check(MMCC_WP::server_url() === 'https://example.test/mmcloud', 'served over https: https address');
+$GLOBALS['ssl'] = false;
+check(MMCC_WP::server_url() === 'https://example.test/mmcloud' && str_contains(MMCC_WP::htaccess_code(), 'RewriteCond %{HTTPS} !=on'),
+    'a later http page load keeps https');
+unset($GLOBALS['opts']['mmcc_scheme']);
+check(MMCC_WP::server_url() === 'http://example.test/mmcloud', 'an http-only site: http');
+unset($GLOBALS['opts']['home'], $GLOBALS['opts']['mmcc_scheme']);
+$GLOBALS['ssl'] = true;
+
+// ---- PHP-15: after an update the server is checked
+$GLOBALS['remote_answer'] = ['response' => ['code' => 500], 'body' => 'broken'];
+MMCC_WP::after_upgrade(null, ['type' => 'plugin', 'plugins' => ['medmanager-cloud/medmanager-cloud.php']]);
+check(str_contains((string) get_option('mmcc_update_error'), 'HTTP 500') && end($GLOBALS['remote']) === 'https://example.test/mmcloud/v1/server',
+    'a server that fails after the update is reported: ' . get_option('mmcc_update_error'));
+$GLOBALS['remote_answer'] = ['response' => ['code' => 200], 'body' => json_encode(['version' => '1.0.0', 'release' => MMCC_WP::version()])];
+MMCC_WP::after_upgrade(null, ['type' => 'plugin', 'plugins' => ['medmanager-cloud/medmanager-cloud.php']]);
+check(get_option('mmcc_update_error') === false, 'a later good check clears it');
 
 // ---- folder rename and removal only touch the plugin's files
 mkdir("$siteRoot/other");
 file_put_contents("$siteRoot/other/index.php", '<?php echo "someone else";');
 $GLOBALS['opts']['mmcc_folder'] = 'other';
 check(is_wp_error(MMCC_WP::ensure_folder()), 'a folder that is not the plugin\'s is refused');
+mkdir("$siteRoot/site2");
+file_put_contents("$siteRoot/site2/index.html", 'a page');
+$GLOBALS['opts']['mmcc_folder'] = 'site2';
+check(is_wp_error(MMCC_WP::ensure_folder()) && !is_file("$siteRoot/site2/.htaccess"), 'a folder with other files is refused too (PHP-14)');
+mkdir("$siteRoot/empty1");
+$GLOBALS['opts']['mmcc_folder'] = 'empty1';
+check(MMCC_WP::ensure_folder() === true && is_file("$siteRoot/empty1/index.php"), 'an empty folder is taken');
+MMCC_WP::remove_folder('empty1');
 MMCC_WP::remove_folder('other');
 check(is_file("$siteRoot/other/index.php"), 'remove_folder leaves other folders alone');
 $GLOBALS['opts']['mmcc_folder'] = 'mmcloud';
@@ -183,6 +221,15 @@ check(MMCC_WP::auto_update(true, (object) ['plugin' => 'medmanager-cloud/medmana
 $GLOBALS['opts']['mmcc_auto_update_level'] = 'minor';
 check(MMCC_WP::auto_update(true, (object) ['plugin' => 'medmanager-cloud/medmanager-cloud.php', 'new_version' => '2026.1220.1']) === true, 'minor level moves to date numbering');
 
+// ---- PHP-11: uninstall with "delete data" drops only the server's own tables
+$db->exec('DROP TABLE IF EXISTS `wp_mmcc_tokens`');
+$db->exec('CREATE TABLE `wp_mmcc_tokens` (id INT)'); // another program's table of the same name
+$GLOBALS['opts']['mmcc_delete_data'] = 1;
+$GLOBALS['opts']['mmcc_config_path'] = $cfgPath;
+define('WP_UNINSTALL_PLUGIN', 'medmanager-cloud/medmanager-cloud.php');
+@include "$plugin/uninstall.php";
+$left = $db->query("SHOW TABLES LIKE 'wp\\_mmcc\\_%'")->fetchAll(PDO::FETCH_COLUMN);
+check($left === ['wp_mmcc_tokens'], 'uninstall dropped the server tables and kept the foreign one: ' . implode(',', $left));
 foreach ($db->query("SHOW TABLES LIKE 'wp\\_mmcc\\_%'")->fetchAll(PDO::FETCH_COLUMN) as $t) {
     $db->exec("DROP TABLE `$t`");
 }

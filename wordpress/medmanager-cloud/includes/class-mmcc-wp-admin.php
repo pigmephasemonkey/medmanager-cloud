@@ -139,6 +139,16 @@ final class MMCC_WP_Admin
         self::back($msgs ? implode(' ', $msgs) : 'Saved.');
     }
 
+    /** wp-cron.php as Plesk's "Run a PHP script" wants it: relative to the subscription's home (httpdocs/wp-cron.php). */
+    public static function plesk_script_path()
+    {
+        $path = str_replace('\\', '/', ABSPATH) . 'wp-cron.php';
+        if (preg_match('#/vhosts/[^/]+/(.+)$#', $path, $m)) {
+            return $m[1];
+        }
+        return 'httpdocs/wp-cron.php';
+    }
+
     private static function status()
     {
         $url = MMCC_WP::server_url() . '/v1/server';
@@ -245,9 +255,17 @@ final class MMCC_WP_Admin
         }
 
         $cron = esc_html(site_url('/wp-cron.php?doing_wp_cron'));
+        $plesk = esc_html(self::plesk_script_path());
         echo '<h2>Timers</h2><p>The hourly cleanup and the update check run from WP-Cron, which only runs when someone visits the site. On a quiet site they run late. '
-            . 'A real cron job fixes that (cPanel &gt; Cron Jobs), every 15 minutes:</p><p><code>*/15 * * * * wget -q -O /dev/null "' . $cron . '"</code></p>'
-            . '<p>and then, optionally, <code>define(\'DISABLE_WP_CRON\', true);</code> in wp-config.php.</p>';
+            . 'A real cron job every 15 minutes fixes that.</p>'
+            . '<p><b>cPanel</b> (Advanced &gt; Cron Jobs):</p><p><code>*/15 * * * * wget -q -O /dev/null "' . $cron . '"</code></p>'
+            . '<p><b>Plesk</b> (Websites &amp; Domains &gt; Dev Tools &gt; Scheduled Tasks &gt; Add Task):</p><ol style="margin-left:2em">'
+            . '<li>Tick <b>Active</b>, and choose the task type <b>Run a PHP script</b>. If <b>Fetch a URL</b> or a wget command fails on your host, this one still works, because it doesn\'t go through the website.</li>'
+            . '<li><b>Script path</b>: <code>' . $plesk . '</code>, with no arguments.</li>'
+            . '<li><b>Use PHP version</b>: the same version as the site, ' . esc_html(PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '.' . PHP_RELEASE_VERSION) . ' (shown under PHP on the domain\'s dashboard). Another version can make WordPress stop with an error.</li>'
+            . '<li><b>Run</b>: <b>Cron style</b>, <code>*/15 * * * *</code>. <b>Description</b>: for example WP-Cron. <b>Notify</b>: <b>Errors only</b> tells you if it stops working.</li>'
+            . '<li>Press <b>Run Now</b> to test it, then <b>OK</b>.</li></ol>'
+            . '<p>Then, optionally, <code>define(\'DISABLE_WP_CRON\', true);</code> in wp-config.php.</p>';
 
         echo '<h2>nginx, managed WordPress hosting, caching</h2><ul style="list-style:disc;margin-left:2em">'
             . '<li>The folder\'s <code>.htaccess</code> works on Apache and LiteSpeed. On <b>nginx</b> (and many managed WordPress hosts) .htaccess is ignored and WordPress answers instead; the host must add a rule like '

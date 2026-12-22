@@ -20,7 +20,9 @@ end-to-end encrypted packets: it never sees medication data. This plugin runs th
   `latest.json` is checked against MedManager's release key before WordPress is told about an update, and again
   before the zip (checked by its SHA-256) is installed.
 * Timers: WP-Cron runs the hourly cleanup and the update check. Quiet sites run WP-Cron late, so a real cron job that
-  calls wp-cron.php is recommended (the settings page shows the line).
+  calls wp-cron.php every 15 minutes is recommended. The settings page shows the steps for cPanel and for Plesk
+  (Scheduled Tasks, Run a PHP script, the site's own PHP version).
+* Permissions: the plugin sets its folder to 755 and its files to 644, so hosts such as Plesk don't answer 403.
 
 The address to enter in MedManager is shown under Settings > MedManager Cloud, e.g. `https://example.com/mmcloud`.
 

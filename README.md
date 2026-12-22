@@ -118,7 +118,16 @@ plugin keeps the tables and the config unless **delete data** is ticked.
   `wp-content/uploads/medmanager-cloud-private/` behind a deny-all `.htaccess` (the file only returns an array, so a
   direct request prints nothing; on nginx deny that folder too). The settings page says which.
 - **Timers:** WP-Cron runs the hourly cleanup and the update check. Quiet sites run WP-Cron late, so add a real cron
-  job: `*/15 * * * * wget -q -O /dev/null "https://<site>/wp-cron.php?doing_wp_cron"`.
+  job every 15 minutes. The settings page shows these steps with the site's own path and PHP version.
+  - cPanel (**Advanced > Cron Jobs**): `*/15 * * * * wget -q -O /dev/null "https://<site>/wp-cron.php?doing_wp_cron"`.
+  - Plesk (**Websites & Domains > Dev Tools > Scheduled Tasks > Add Task**): tick **Active**; task type **Run a PHP
+    script** (it doesn't go through the website, so it works where **Fetch a URL** or wget fail); **Script path**
+    `httpdocs/wp-cron.php` (relative to the subscription's home folder), no arguments; **Use PHP version** the same as
+    the site's (shown under **PHP** on the domain's dashboard; another version can make WordPress stop with an error);
+    **Run** **Cron style** `*/15 * * * *`; **Notify** **Errors only**; **Run Now** to test, then **OK**.
+- **Folder permissions:** the plugin sets the folder to 755 and its `index.php` and `.htaccess` to 644 on activation,
+  updates and admin page loads. Hosts such as Plesk otherwise give PHP-made folders 750, which the web server can't
+  enter, so every request to `/mmcloud/` gets 403 Forbidden.
 - **Updates:** the plugin reads the same signed `latest.json`, offers the WordPress zip through WordPress's updater,
   and checks the signature and the zip's SHA-256 again before WordPress installs it.
 - **nginx and managed WordPress hosting** ignore `.htaccess`, so WordPress answers `/mmcloud/v1/` and sync fails. The

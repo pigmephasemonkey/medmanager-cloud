@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-14",
+  "updated": "2026-12-22",
   "servers": [
     {
       "name": "MedManager (stealthit.ca)",
@@ -16,6 +16,13 @@
       "type": "workers",
       "operator": "MedManager project",
       "notes": "The Cloudflare Workers version."
+    },
+    {
+      "name": "MedManager (hightechoilfieldsvc.com)",
+      "url": "https://hightechoilfieldsvc.com/mmcloud",
+      "type": "php",
+      "operator": "High Tech Oilfield Services",
+      "notes": "The WordPress plugin, in the site's mmcloud folder."
     }
   ]
 }

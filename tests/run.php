@@ -18,6 +18,22 @@ foreach ($db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $t) {
 }
 App::migrate($db, dirname(__DIR__) . '/migrations');
 App::migrate($db, dirname(__DIR__) . '/migrations'); // idempotent
+// A run that stopped half way (PHP-3): 003 got two of its three columns, 004 one of its two, neither was recorded.
+$db->exec("DELETE FROM schema_migrations WHERE name IN ('003_move.sql', '004_device_kind.sql')");
+$db->exec('ALTER TABLE devices DROP COLUMN rotate_request');
+$db->exec('ALTER TABLE devices DROP COLUMN holds_all');
+$halfDone = null;
+try {
+    App::migrate($db, dirname(__DIR__) . '/migrations');
+} catch (Throwable $e) {
+    $halfDone = $e->getMessage();
+}
+$cols = $db->query('SELECT * FROM devices LIMIT 0');
+$colNames = [];
+for ($i = 0; $i < $cols->columnCount(); $i++) {
+    $colNames[] = $cols->getColumnMeta($i)['name'];
+}
+$migRows = $db->query("SELECT COUNT(*) FROM schema_migrations WHERE name IN ('003_move.sql', '004_device_kind.sql')")->fetchColumn();
 
 $config = ['server_key' => App::b64u(random_bytes(32)), 'cron_key' => 'cronsecret'];
 $fails = 0;
@@ -31,6 +47,9 @@ function check(bool $ok, string $what): void
         echo "FAIL: $what\n";
     }
 }
+check($halfDone === null, 'a half-finished migration run completes on the next run: ' . $halfDone);
+check(in_array('rotate_request', $colNames, true) && in_array('holds_all', $colNames, true), 'the missing columns are added');
+check((int) $migRows === 2, 'both migrations recorded after the re-run');
 
 final class Dev
 {

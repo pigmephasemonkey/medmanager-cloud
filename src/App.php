@@ -1025,6 +1025,14 @@ final class App
         }
     }
 
+    /**
+     * MySQL/MariaDB errors that mean a statement of a half-finished earlier run already took effect: 1050 table exists,
+     * 1060 duplicate column name, 1061 duplicate key name. DDL commits at once and a migration is recorded only after
+     * all its statements ran, so a run that stopped half way (time limit, a killed request) leaves some of them done;
+     * the next run skips those instead of failing on every request.
+     */
+    private const MIGRATION_DONE_ERRORS = [1050, 1060, 1061];
+
     public static function migrate(PDO $db, string $dir): void
     {
         $db->exec('CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(100) NOT NULL PRIMARY KEY, applied BIGINT NOT NULL)');
@@ -1036,20 +1044,28 @@ final class App
             if (in_array($name, $done, true)) {
                 continue;
             }
-            $lock = $db->query("SELECT GET_LOCK('mmcc_migrate', 10)")->fetchColumn();
+            // Without the lock another request may be running the same statements: refuse, and the next request
+            // tries again (connect() runs this before every request until the stamp is written).
+            if ((int) $db->query("SELECT GET_LOCK('mmcc_migrate', 10)")->fetchColumn() !== 1) {
+                throw new \RuntimeException('migrations: another run holds the lock; try again');
+            }
             try {
                 if (in_array($name, $db->query('SELECT name FROM schema_migrations')->fetchAll(PDO::FETCH_COLUMN), true)) {
                     continue;
                 }
                 $sql = preg_replace('/^\s*--.*$/m', '', (string) file_get_contents($f));
                 foreach (array_filter(array_map('trim', explode(';', $sql))) as $stmt) {
-                    $db->exec($stmt);
+                    try {
+                        $db->exec($stmt);
+                    } catch (\PDOException $e) {
+                        if (!in_array((int) ($e->errorInfo[1] ?? 0), self::MIGRATION_DONE_ERRORS, true)) {
+                            throw $e;
+                        }
+                    }
                 }
                 $db->prepare('INSERT INTO schema_migrations (name, applied) VALUES (?, ?)')->execute([$name, (int) (microtime(true) * 1000)]);
             } finally {
-                if ($lock) {
-                    $db->query("SELECT RELEASE_LOCK('mmcc_migrate')");
-                }
+                $db->query("SELECT RELEASE_LOCK('mmcc_migrate')");
             }
         }
     }

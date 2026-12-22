@@ -164,7 +164,19 @@ export async function migrate(db: D1Database): Promise<void> {
       ]);
     } catch (e) {
       done = await applied(); // another instance may have applied it at the same moment
-      if (!done.has(m.name)) throw e;
+      if (done.has(m.name)) continue;
+      // A batch is all or nothing, but a database changed by hand (or by an older wrangler d1 migrations run) may
+      // already have some of the columns: run the statements one by one and skip those that already took effect,
+      // as the PHP server does (MySQL errors 1050/1060/1061 there).
+      if (!/duplicate column name|already exists/i.test(String(e))) throw e;
+      for (const s of m.statements) {
+        try {
+          await db.prepare(s).run();
+        } catch (e2) {
+          if (!/duplicate column name|already exists/i.test(String(e2))) throw e2;
+        }
+      }
+      await db.prepare('INSERT OR IGNORE INTO schema_migrations (name, applied) VALUES (?, ?)').bind(m.name, Date.now()).run();
     }
   }
   migrated = true;

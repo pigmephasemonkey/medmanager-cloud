@@ -54,10 +54,19 @@ export function derToRaw(sig: Uint8Array): Uint8Array | null {
   return i === sig.length ? out : null;
 }
 
+/** Imported device keys of this isolate: a device signs every upload, so its key is imported once, not each time. */
+const keys = new Map<string, CryptoKey>();
+const KEYS_MAX = 512;
+
 /** PHP App::verify(): base64url DER signature over the message with SHA-256. */
 export async function verify(spkiB64u: string, message: string, sigB64u: string): Promise<boolean> {
   const sig = unb64u(sigB64u);
-  const key = await importP256(spkiB64u);
+  let key = keys.get(spkiB64u);
+  if (key === undefined) {
+    key = await importP256(spkiB64u);
+    if (keys.size >= KEYS_MAX) keys.clear();
+    keys.set(spkiB64u, key);
+  }
   const raw = derToRaw(sig);
   if (raw === null) return false;
   return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, utf8(message));

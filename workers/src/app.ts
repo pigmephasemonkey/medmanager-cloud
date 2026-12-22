@@ -3,7 +3,7 @@
 // PHP method each function copies; where the two can't behave the same, README.md ("Differences") says so.
 import { deviceIdOf, gcmOpen, gcmSeal, importMoveKey, importP256, MoveKey, signDer, verify } from './ecdsa';
 import {
-  b64u, byteLength, Check, field, hashEquals, HttpError, isArr, phpEmpty, phpInt, phpJson, randomBytes, randomHex,
+  b64u, byteLength, Check, field, hashEquals, HttpError, ipKey, isArr, phpEmpty, phpInt, phpJson, randomBytes, randomHex,
   sha256Hex, unb64u, utf8, values,
 } from './util';
 import RELEASE_FILE from '../../VERSION';
@@ -25,8 +25,20 @@ const MAX_REQUEST_BYTES = 64 * 1024;
  * sign-ins and acks included; R2 holds 10 GB free and passes bodies through with almost no CPU.
  */
 export const INLINE_ENV_BYTES = 131072;
-/** packets/fetch reads inline envelopes from D1 in pieces of at most this many bytes (D1 results cap at 50 MB). */
-const FETCH_CHUNK_BYTES = 16 * 1024 * 1024;
+/**
+ * Inline storage is capped per group and for the whole server, well under D1's 500 MB database limit (a full database
+ * stops every write on the server: sign-ins, acks, last_seen). Past either cap, envelopes go to R2 however small.
+ */
+const INLINE_GROUP_MAX = 64 * 1024 * 1024;
+const INLINE_TOTAL_MAX = 256 * 1024 * 1024;
+/** Server-wide defaults (vars MAX_GROUPS, MAX_TOTAL_BYTES; PHP config max_groups, max_total_bytes). */
+const DEFAULT_MAX_GROUPS = 200;
+const DEFAULT_MAX_TOTAL_BYTES = 5 * 1024 * 1024 * 1024;
+/**
+ * packets/fetch reads inline envelopes from D1 in pieces of at most this many bytes: a D1 result is parsed in one go
+ * (about 1.5 ms of CPU per MB), and 4 MB keeps that and the isolate's memory small.
+ */
+const FETCH_CHUNK_BYTES = 4 * 1024 * 1024;
 /**
  * At most this many R2-stored envelopes go in one GET /v1/packets answer; the rest wait for the next
  * call ("more": true). Each R2 read counts toward the free plan's 50 subrequests per request.
@@ -86,8 +98,10 @@ const LAST_SEEN_EVERY_MS = 300000;
 // The group quota check summed every packet of the group on each upload (2.6 million of the 5 million rows read a day
 // allowed on the free plan, Dec 17 2026). The sum is kept per isolate and measured again after 10 minutes, or at once
 // when the group could be near its quota.
-const groupUsed = new Map<string, { bytes: number; at: number }>();
+const groupUsed = new Map<string, { bytes: number; inline: number; at: number }>();
 const GROUP_USED_TTL_MS = 600000;
+/** The same for the whole server (every packet, and those stored inline in D1). */
+let serverUsed: { bytes: number; inline: number; at: number } | null = null;
 
 /** Counts a request from `ip` in this isolate; false when it is over `max` in the window. */
 export function ipAllowed(ip: string, now: number, max: number, windowMs: number): boolean {
@@ -114,6 +128,9 @@ export interface Env {
   MOVE_KEY?: string;
   /** This server's own address, e.g. https://example.workers.dev (PHP config public_url). */
   PUBLIC_URL?: string;
+  /** Server-wide limits (PHP config max_groups, max_total_bytes): defaults 200 groups and 5 GB of stored packets. */
+  MAX_GROUPS?: string;
+  MAX_TOTAL_BYTES?: string;
   MMCC_TEST_MODE?: string;
 }
 
@@ -140,17 +157,15 @@ export class App {
 
   /** PHP App::handle(). */
   async handle(method: string, path: string, query: Record<string, unknown>, body: Uint8Array, headers: Record<string, string>, ip: string): Promise<[number, Result]> {
-    this.ip = ip;
+    this.ip = ipKey(ip); // an IPv6 address counts by its /64
     this.device = null;
     try {
       const pos = path.indexOf('/v1/');
       if (pos === -1) throw new HttpError(404, 'not_found');
       path = path.slice(pos);
       // clients upload pictures 4 at a time; counted in memory, not in D1 (see ipAllowed)
-      if (!ipAllowed(ip, this.now, 3000, 60000)) throw new HttpError(429, 'rate_limited');
-      if (Math.floor(Math.random() * 200) === 0) {
-        this.waitUntil(new App(this.env, this.now).cleanup().catch((e) => console.error('mmcc cleanup', e)));
-      }
+      if (!ipAllowed(this.ip, this.now, 3000, 60000)) throw new HttpError(429, 'rate_limited');
+      // (No cleanup inside requests here, unlike PHP: the hourly Cron Trigger always runs it.)
       return [200, await this.route(method, path, body, query, headers)];
     } catch (e) {
       if (e instanceof HttpError) {
@@ -281,20 +296,58 @@ export class App {
     return (await this.db.prepare(sql).bind(...args).run()).meta.changes ?? 0;
   }
 
+  /**
+   * Counts one request for `key`; 429 once `max` requests were counted in the window (PHP App::rateLimit()). One
+   * statement, so parallel requests can't all read the same count: a new or expired window starts at 1, otherwise the
+   * count goes up to max + 1 and stays there, and an answer above max is refused.
+   */
   private async rateLimit(key: string, max: number, windowMs: number): Promise<void> {
-    const row = await this.one('SELECT window_start, count FROM rate_limits WHERE k = ?', key);
-    if (row === null || this.now - Number(row.window_start) >= windowMs) {
-      await this.run('REPLACE INTO rate_limits (k, window_start, count) VALUES (?, ?, 1)', key, this.now);
-      return;
-    }
-    if (Number(row.count) >= max) throw new HttpError(429, 'rate_limited');
-    await this.run('UPDATE rate_limits SET count = count + 1 WHERE k = ?', key);
+    const cut = this.now - windowMs; // a window that started at or before this has ended
+    const row = await this.one(
+      `INSERT INTO rate_limits (k, window_start, count) VALUES (?, ?, 1)
+       ON CONFLICT(k) DO UPDATE SET count = CASE WHEN window_start <= ? THEN 1 WHEN count > ? THEN count ELSE count + 1 END,
+                                    window_start = CASE WHEN window_start <= ? THEN ? ELSE window_start END
+       RETURNING count`,
+      key, this.now, cut, max, cut, this.now,
+    );
+    if (Number(row?.count ?? 0) > max) throw new HttpError(429, 'rate_limited');
   }
 
-  private requireCronKey(q: Record<string, unknown>, headers: Record<string, string>): void {
+  /** The cron key, in the X-Cron-Key header only: a key in the URL would land in the Workers logs. */
+  private requireCronKey(_q: Record<string, unknown>, headers: Record<string, string>): void {
     const key = this.env.CRON_KEY ?? '';
-    const given = headers['x-cron-key'] ?? (typeof q.key === 'string' ? q.key : '');
+    const given = headers['x-cron-key'] ?? '';
     if (key === '' || !hashEquals(key, given)) throw new HttpError(403, 'forbidden');
+  }
+
+  private static limit(v: string | undefined, dflt: number): number {
+    return v !== undefined && /^\d{1,16}$/.test(v) && Number(v) > 0 ? Number(v) : dflt;
+  }
+
+  private maxGroups(): number {
+    return App.limit(this.env.MAX_GROUPS, DEFAULT_MAX_GROUPS);
+  }
+
+  private maxTotalBytes(): number {
+    return App.limit(this.env.MAX_TOTAL_BYTES, DEFAULT_MAX_TOTAL_BYTES);
+  }
+
+  /** Bytes of all stored packets (and those inline in D1), kept per isolate for 10 minutes; measured again near the cap. */
+  private async serverTotals(adding: number): Promise<{ bytes: number; inline: number; at: number }> {
+    if (serverUsed === null || this.now < serverUsed.at || this.now - serverUsed.at >= GROUP_USED_TTL_MS
+      || serverUsed.bytes + adding > 0.9 * this.maxTotalBytes()) {
+      const r = await this.one('SELECT COALESCE(SUM(size), 0) AS s, COALESCE(SUM(CASE WHEN env_key IS NULL THEN size ELSE 0 END), 0) AS i FROM packets');
+      serverUsed = { bytes: Number(r?.s ?? 0), inline: Number(r?.i ?? 0), at: this.now };
+    }
+    return serverUsed;
+  }
+
+  /** 507 server_full when this server already holds MAX_GROUPS groups or MAX_TOTAL_BYTES of packets. */
+  private async requireRoomForGroup(): Promise<void> {
+    const n = Number((await this.one('SELECT COUNT(*) AS n FROM sync_groups'))?.n ?? 0);
+    if (n >= this.maxGroups() || (await this.serverTotals(0)).bytes >= this.maxTotalBytes()) {
+      throw new HttpError(507, 'server_full', 'this server takes no more groups');
+    }
   }
 
   private async authenticate(headers: Record<string, string>): Promise<void> {
@@ -340,12 +393,13 @@ export class App {
 
   private async authChallenge(input: Json): Promise<Result> {
     const dev = this.str(input, 'device', HEX32);
-    await this.rateLimit('chal:' + dev, 30, 60000);
     const row = await this.one('SELECT d.status, g.state FROM devices d LEFT JOIN sync_groups g ON g.id = d.group_id WHERE d.id = ?', dev);
     if (row === null && (await this.deviceMovedAway(dev))) throw new HttpError(410, 'group_moved');
     if (row === null || row.status !== 'approved' || !(row.state === 'active' || row.state === 'moving_out')) {
       throw new HttpError(403, 'not_approved');
     }
+    // Counted only for a device that exists (a random id writes no D1 row), and per device and address.
+    await this.rateLimit('chal:' + dev + ':' + this.ip, 30, 60000);
     const c = b64u(randomBytes(32));
     await this.run('INSERT INTO challenges (challenge, device_id, expires) VALUES (?, ?, ?)', c, dev, this.now + 120000);
     return { challenge: c, expires: this.now + 120000 };
@@ -389,6 +443,7 @@ export class App {
       || (await this.one('SELECT id FROM devices WHERE id = ?', did)) !== null) {
       throw new HttpError(409, 'exists');
     }
+    await this.requireRoomForGroup();
     await this.db.batch([
       this.db.prepare('INSERT INTO sync_groups (id, epoch, kdf, created) VALUES (?, 1, ?, ?)')
         .bind(gid, JSON.stringify({ alg: 'pbkdf2-sha256', iter, salt }), this.now),
@@ -419,6 +474,7 @@ export class App {
     this.requireNotMoving();
     const codeHash = this.str(input, 'code_hash', HEX64);
     const viewOnly = phpEmpty(field(input, 'view_only')) ? 0 : 1;
+    await this.rateLimit('pair:' + this.dev.id, 20, 3600000); // rows stay 7 days; a code clash is an oracle
     const id = randomHex(16);
     try {
       await this.run("INSERT INTO pairings (id, group_id, code_hash, approver_id, view_only, status, created, expires) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
@@ -437,17 +493,26 @@ export class App {
     const dev = p.device as Row;
     const dh = this.str(dev, 'dh_pub', B64U);
     await importP256(dh);
+    // Every try counts before the lookup (parallel guesses can't pass the limit); a right code gives its try back.
+    await this.rateLimit(key, 5, 600000);
     const row = await this.one("SELECT * FROM pairings WHERE code_hash = ? AND status = 'open' AND expires > ?", codeHash, this.now);
-    if (row === null) {
-      await this.rateLimit(key, 5, 600000);
-      throw new HttpError(404, 'no_pairing');
-    }
+    if (row === null) throw new HttpError(404, 'no_pairing');
+    await this.run('UPDATE rate_limits SET count = count - 1 WHERE k = ? AND count > 0', key);
     if ((await this.one('SELECT status FROM devices WHERE id = ?', dev.id)) !== null) throw new HttpError(409, 'device_exists');
-    await this.db.batch([
-      this.db.prepare("INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
-        .bind(dev.id, row.group_id, dev.sign_pub, dh, Number(row.view_only), this.now),
-      this.db.prepare("UPDATE pairings SET status = 'joined', new_device_id = ? WHERE id = ?").bind(dev.id, row.id),
-    ]);
+    // Only while still open: of two joins with the same code one wins, and the other leaves no pending row.
+    let res: D1Result[];
+    try {
+      res = await this.db.batch([
+        this.db.prepare("UPDATE pairings SET status = 'joined', new_device_id = ? WHERE id = ? AND status = 'open'").bind(dev.id, row.id),
+        this.db.prepare(`INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created)
+                         SELECT ?, ?, ?, ?, 'pending', ?, ? WHERE EXISTS (SELECT 1 FROM pairings WHERE id = ? AND status = 'joined' AND new_device_id = ?)`)
+          .bind(dev.id, row.group_id, dev.sign_pub, dh, Number(row.view_only), this.now, row.id, dev.id),
+      ]);
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e))) throw new HttpError(409, 'device_exists');
+      throw e;
+    }
+    if ((res[0].meta.changes ?? 0) !== 1) throw new HttpError(404, 'no_pairing');
     const approver = await this.one('SELECT id, sign_pub, dh_pub FROM devices WHERE id = ?', row.approver_id);
     const g = await this.group(row.group_id);
     return {
@@ -602,10 +667,19 @@ export class App {
       this.db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").bind(id),
       this.db.prepare('DELETE FROM tokens WHERE device_id = ?').bind(id),
       this.db.prepare('DELETE FROM deliveries WHERE device_id = ? AND acked IS NULL').bind(id),
-      this.db.prepare("UPDATE pairings SET status = 'cancelled' WHERE approver_id = ? AND status IN ('open', 'joined')").bind(id),
+      ...this.cancelPairingsOf(id),
     ]);
     await this.deleteDeliveredPackets();
     return { ok: true };
+  }
+
+  /** Cancels the open pairings a device started, and removes the devices that joined them and wait (pending). */
+  private cancelPairingsOf(approver: unknown): D1PreparedStatement[] {
+    return [
+      this.db.prepare(`DELETE FROM devices WHERE status = 'pending' AND id IN
+                       (SELECT new_device_id FROM pairings WHERE approver_id = ? AND status IN ('open', 'joined') AND new_device_id IS NOT NULL)`).bind(approver),
+      this.db.prepare("UPDATE pairings SET status = 'cancelled' WHERE approver_id = ? AND status IN ('open', 'joined')").bind(approver),
+    ];
   }
 
   // ---------------------------------------------------------------- packets
@@ -668,21 +742,23 @@ export class App {
     }
     const gid = String(dev.group_id);
     let used = groupUsed.get(gid);
-    if (used === undefined || this.now - used.at >= GROUP_USED_TTL_MS || used.bytes + body.length > GROUP_QUOTA_BYTES * 0.8) {
-      const bytes = Number((await this.one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', gid))?.s ?? 0);
-      used = { bytes, at: this.now };
+    if (used === undefined || this.now < used.at || this.now - used.at >= GROUP_USED_TTL_MS || used.bytes + body.length > GROUP_QUOTA_BYTES * 0.8) {
+      const r = await this.one(
+        'SELECT COALESCE(SUM(size), 0) AS s, COALESCE(SUM(CASE WHEN env_key IS NULL THEN size ELSE 0 END), 0) AS i FROM packets WHERE group_id = ?', gid,
+      );
+      used = { bytes: Number(r?.s ?? 0), inline: Number(r?.i ?? 0), at: this.now };
       groupUsed.set(gid, used);
     }
     if (used.bytes + body.length > GROUP_QUOTA_BYTES) throw new HttpError(507, 'quota');
-    if (recipients.length === 0) return { pid: null, recipients: 0 };
+    const all = recipients.length === 0 ? null : await this.serverTotals(body.length);
+    if (all !== null && all.bytes + body.length > this.maxTotalBytes()) throw new HttpError(507, 'server_full', 'this server is full');
+    if (all === null) return { pid: null, recipients: 0 };
 
-    let inline: string | null = text;
-    let key: string | null = null;
-    if (body.length > INLINE_ENV_BYTES) {
-      inline = null;
-      key = 'env/' + randomHex(16);
-      await this.env.PACKETS.put(key, text, { httpMetadata: { contentType: 'application/json' } });
-    }
+    // Small envelopes live in the D1 row while the group's and the server's inline totals have room; the rest in R2.
+    const toD1 = body.length <= INLINE_ENV_BYTES && used.inline + body.length <= INLINE_GROUP_MAX && all.inline + body.length <= INLINE_TOTAL_MAX;
+    const inline: string | null = toD1 ? text : null;
+    const key: string | null = toD1 ? null : 'env/' + randomHex(16);
+    if (key !== null) await this.env.PACKETS.put(key, text, { httpMetadata: { contentType: 'application/json' } });
     let pid: number;
     try {
       const res = await this.db.batch([
@@ -691,11 +767,19 @@ export class App {
         ...recipients.map((r) => this.db.prepare('INSERT INTO deliveries (pid, device_id) SELECT pid, ? FROM packets WHERE packet_id = ?').bind(r, pktId)),
       ]);
       pid = Number((res[0].results[0] as Row).pid);
-      used.bytes += body.length;
     } catch (e) {
-      if (key !== null) await this.env.PACKETS.delete(key);
+      // The batch may have committed before the error reached us (a lost answer): keep the object if its row is there.
+      if (key !== null && (await this.one('SELECT pid FROM packets WHERE env_key = ? AND packet_id = ?', key, pktId)) === null) {
+        await this.env.PACKETS.delete(key).catch((e2) => console.error('mmcc r2 delete', e2));
+      }
       if (/UNIQUE/i.test(String(e))) throw new HttpError(409, 'duplicate_packet');
       throw e;
+    }
+    used.bytes += body.length;
+    all.bytes += body.length;
+    if (toD1) {
+      used.inline += body.length;
+      all.inline += body.length;
     }
     return { pid, recipients: recipients.length };
   }
@@ -749,56 +833,79 @@ export class App {
     }
     const resync = Number(this.dev.needs_resync) === 1;
 
-    // Read envelopes as the answer is written, so memory stays small however big the packets are.
+    // Read envelopes as the answer is written, and only as fast as the client takes them (pull: one piece per call),
+    // so memory stays small however big the packets are and however slow the client is.
     const db = this.db;
     const bucket = this.env.PACKETS;
     const te = new TextEncoder();
+    const lost: { key: string; pid: number }[] = [];
+    let next = 0;
+    let started = false;
+    let first = true;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    const head = (pid: number) => {
+      const s = (first ? '' : ',') + '{"pid":' + pid + ',"env":';
+      first = false;
+      return te.encode(s);
+    };
     const stream = new ReadableStream<Uint8Array>({
-      async start(ctl) {
+      pull: async (ctl) => {
         try {
-          ctl.enqueue(te.encode('{"packets":['));
-          let first = true;
-          const head = (pid: number) => {
-            ctl.enqueue(te.encode((first ? '' : ',') + '{"pid":' + pid + ',"env":'));
-            first = false;
-          };
-          for (const part of parts) {
-            if ('key' in part) {
-              const obj = await bucket.get(part.key);
-              // A packet deleted after the list was read is left out, as if it had gone first.
-              // Pass the stored bytes straight through instead of reading them into a string (less CPU and memory).
-              if (obj !== null) {
-                head(part.pid);
-                const reader = obj.body.getReader();
-                for (;;) {
-                  const { done, value } = await reader.read();
-                  if (done) break;
-                  ctl.enqueue(value);
-                }
-                ctl.enqueue(te.encode('}'));
-              }
-              continue;
+          if (!started) {
+            started = true;
+            ctl.enqueue(te.encode('{"packets":['));
+            return;
+          }
+          if (reader !== null) {
+            // Pass the stored bytes straight through instead of reading them into a string (less CPU and memory).
+            const { done, value } = await reader.read();
+            if (!done) {
+              ctl.enqueue(value);
+              return;
             }
-            const got = (await db.prepare('SELECT pid, env FROM packets WHERE pid IN (SELECT value FROM json_each(?))')
-              .bind(JSON.stringify(part.pids)).all<{ pid: number; env: string }>()).results;
-            const byPid = new Map(got.map((r) => [Number(r.pid), r.env]));
-            for (const pid of part.pids) {
-              const env = byPid.get(pid);
-              if (env != null) {
-                head(pid);
-                ctl.enqueue(te.encode(env));
-                ctl.enqueue(te.encode('}'));
-              }
+            reader = null;
+            ctl.enqueue(te.encode('}'));
+            return;
+          }
+          if (next >= parts.length) {
+            ctl.enqueue(te.encode('],"more":' + more + ',"resync":' + resync + '}'));
+            ctl.close();
+            if (lost.length > 0) this.waitUntil(this.dropLostEnvelopes(lost).catch((e) => console.error('mmcc lost envelopes', e)));
+            return;
+          }
+          const part = parts[next++];
+          if ('key' in part) {
+            const obj = await bucket.get(part.key);
+            if (obj === null) {
+              // Deleted after the list was read (it went first), or lost: dropLostEnvelopes() tells the two apart.
+              lost.push(part);
+              return; // pull is called again: nothing was queued
+            }
+            ctl.enqueue(head(part.pid));
+            reader = obj.body.getReader();
+            return;
+          }
+          const got = (await db.prepare('SELECT pid, env FROM packets WHERE pid IN (SELECT value FROM json_each(?))')
+            .bind(JSON.stringify(part.pids)).all<{ pid: number; env: string }>()).results;
+          const byPid = new Map(got.map((r) => [Number(r.pid), r.env]));
+          let text = '';
+          for (const pid of part.pids) {
+            const env = byPid.get(pid);
+            if (env != null) {
+              text += (first ? '' : ',') + '{"pid":' + pid + ',"env":' + env + '}';
+              first = false;
             }
           }
-          ctl.enqueue(te.encode('],"more":' + more + ',"resync":' + resync + '}'));
-          ctl.close();
+          if (text !== '') ctl.enqueue(te.encode(text));
         } catch (e) {
           console.error('mmcc packets fetch', e);
           ctl.error(e);
         }
       },
-    });
+      cancel: async () => {
+        await reader?.cancel().catch(() => {});
+      },
+    }, { highWaterMark: 1 });
     return new StreamedJson(stream);
   }
 
@@ -844,7 +951,10 @@ export class App {
     return { skipped: n };
   }
 
-  /** Delete packet rows (and their R2 objects) by pid. */
+  /**
+   * Delete packet rows (and their R2 objects) by pid. The rows go first; an R2 delete that fails only leaves an
+   * object behind for the daily sweep (sweepR2()), so the caller's answer doesn't fail after the rows are gone.
+   */
   private async dropPackets(rows: Row[]): Promise<void> {
     for (let i = 0; i < rows.length; i += 500) {
       const chunk = rows.slice(i, i + 500);
@@ -854,8 +964,57 @@ export class App {
         this.db.prepare('DELETE FROM deliveries WHERE pid IN (SELECT value FROM json_each(?))').bind(pids),
       ]);
       const keys = chunk.map((r) => r.env_key).filter((k): k is string => typeof k === 'string');
-      if (keys.length > 0) await this.env.PACKETS.delete(keys);
+      if (keys.length > 0) await this.env.PACKETS.delete(keys).catch((e) => console.error('mmcc r2 delete', e));
     }
+  }
+
+  /**
+   * Envelopes a fetch found missing in R2. A packet deleted after the fetch's list was read is simply gone; a packet
+   * whose row is still there with the same key lost its body (an upload cut off between the R2 write and a retry, a
+   * failed write): it can never be delivered, so it is dropped and its waiting devices get a full copy (as for a packet
+   * that expired), instead of leaving that pid out of every answer until it expires.
+   */
+  private async dropLostEnvelopes(lost: { key: string; pid: number }[]): Promise<void> {
+    const rows = await this.all('SELECT pid, env_key FROM packets WHERE pid IN (SELECT value FROM json_each(?))', JSON.stringify(lost.map((l) => l.pid)));
+    const gone = rows.filter((r) => lost.some((l) => l.pid === Number(r.pid) && l.key === r.env_key));
+    if (gone.length === 0) return;
+    for (const r of gone) if ((await this.env.PACKETS.head(String(r.env_key))) !== null) return; // there after all: leave it
+    await this.run(
+      'UPDATE devices SET needs_resync = 1, resync_since = ? WHERE id IN (SELECT device_id FROM deliveries WHERE acked IS NULL AND pid IN (SELECT value FROM json_each(?)))',
+      this.now, JSON.stringify(gone.map((r) => Number(r.pid))),
+    );
+    await this.dropPackets(gone);
+    console.error('mmcc dropped packets whose R2 object is missing', JSON.stringify(gone.map((r) => Number(r.pid))));
+  }
+
+  /**
+   * Daily (from the cleanup at 03:xx UTC): R2 objects under env/ with no packets row, left when an isolate stopped
+   * between the R2 write and the D1 batch, or when an R2 delete failed. Up to 8 pages of 500 from a random point (and
+   * from the start when the end comes first); objects younger than an hour are left alone (an upload in progress).
+   */
+  private async sweepR2(): Promise<number> {
+    let deleted = 0;
+    let cursor: string | undefined;
+    let startAfter: string | undefined = 'env/' + randomHex(16);
+    let wrapped = false;
+    const live = new Set((await this.all('SELECT env_key FROM packets WHERE env_key IS NOT NULL')).map((r) => String(r.env_key)));
+    for (let page = 0; page < 8; page++) {
+      const list = await this.env.PACKETS.list({ prefix: 'env/', limit: 500, ...(cursor !== undefined ? { cursor } : startAfter !== undefined ? { startAfter } : {}) });
+      const orphans = list.objects.filter((o) => this.now - o.uploaded.getTime() > 3600000 && !live.has(o.key)).map((o) => o.key);
+      if (orphans.length > 0) {
+        await this.env.PACKETS.delete(orphans);
+        deleted += orphans.length;
+      }
+      if (list.truncated) {
+        cursor = list.cursor;
+        continue;
+      }
+      if (wrapped || startAfter === undefined) break;
+      wrapped = true;
+      cursor = undefined;
+      startAfter = undefined;
+    }
+    return deleted;
   }
 
   /** Remove packets that every recipient has acknowledged (PHP deleteDeliveredPackets()). */
@@ -897,8 +1056,8 @@ export class App {
 
   private async backupFetch(input: Json): Promise<Result> {
     await this.rateLimit('bk-ip:' + this.ip, 5, 600000);
+    // No per-group limit: the token is 256 bits, and a per-group count let anyone who knows a group id lock its recovery.
     const gid = this.str(input, 'group', HEX32);
-    await this.rateLimit('bk-group:' + gid, 10, 3600000);
     const token = this.str(input, 'token', B64U);
     const row = await this.one('SELECT * FROM backups WHERE group_id = ?', gid);
     if (row === null || !hashEquals(String(row.token_hash), await sha256Hex(token))) throw new HttpError(404, 'no_backup');
@@ -1355,6 +1514,8 @@ export class App {
     if (g !== null) {
       if (g.state !== 'importing' || !App.sameKdf(App.kdfOut(g), order.kdf as Row)) throw new HttpError(409, 'group_exists');
       leftover = true;
+    } else {
+      await this.requireRoomForGroup(); // a move in is the second way to make a group here
     }
     const found = new Map((await this.all(
       'SELECT id, group_id, sign_pub FROM devices WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(devs.map((d) => d.id)),
@@ -1559,7 +1720,7 @@ export class App {
       this.db.prepare('DELETE FROM deliveries WHERE device_id = ?').bind(old.id),
       this.db.prepare('DELETE FROM tokens WHERE device_id = ?').bind(old.id),
       this.db.prepare('DELETE FROM challenges WHERE device_id = ?').bind(old.id),
-      this.db.prepare("UPDATE pairings SET status = 'cancelled' WHERE approver_id = ? AND status IN ('open', 'joined')").bind(old.id),
+      ...this.cancelPairingsOf(old.id),
     ]);
     return { ok: true, device: nw };
   }
@@ -1606,6 +1767,10 @@ export class App {
       ]));
     }
     await this.run('DELETE FROM pairings WHERE expires < ?', this.now - 7 * DAY);
+    // Pending rows whose pairing is no longer open (left by older releases, or a lost race): nothing can approve them.
+    await this.run(`DELETE FROM devices WHERE status = 'pending' AND id NOT IN
+                    (SELECT new_device_id FROM pairings WHERE status IN ('open', 'joined') AND new_device_id IS NOT NULL)`);
+    await this.deleteDeliveredPackets(); // packets nobody waits for any more (G6)
     const old = await this.all('SELECT pid, env_key FROM packets WHERE expires < ?', this.now);
     for (let i = 0; i < old.length; i += 500) {
       const chunk = old.slice(i, i + 500);
@@ -1616,7 +1781,8 @@ export class App {
       await this.dropPackets(chunk);
     }
     await this.run('DELETE FROM rate_limits WHERE window_start < ?', this.now - DAY);
-    return { challenges: c, tokens: t, pairings: expiredPairings.length, packets: old.length, ...(await this.moveCleanup()) };
+    const r2: Record<string, number> = new Date(this.now).getUTCHours() === 3 ? { r2_orphans: await this.sweepR2() } : {};
+    return { challenges: c, tokens: t, pairings: expiredPairings.length, packets: old.length, ...(await this.moveCleanup()), ...r2 };
   }
 
   /**

@@ -104,6 +104,34 @@ export function phpEmpty(v: unknown): boolean {
   return false;
 }
 
+/**
+ * PHP App::ipKey(): the key per-address limits count under. IPv4 as it is; IPv6 by its /64 as 16 hex digits + "::/64"
+ * (an IPv4-mapped address counts as its IPv4 address). Anything that doesn't parse is used as it is.
+ */
+export function ipKey(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  let s = ip.toLowerCase();
+  let v4: number[] | null = null;
+  const dotted = /(?:^|:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(s);
+  if (dotted) {
+    v4 = dotted[1].split('.').map(Number);
+    if (v4.some((x) => x > 255)) return ip;
+    s = s.slice(0, s.length - dotted[1].length) + ((v4[0] << 8) | v4[1]).toString(16) + ':' + ((v4[2] << 8) | v4[3]).toString(16);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return ip;
+  const part = (h: string) => (h === '' ? [] : h.split(':'));
+  const head = part(halves[0]);
+  const tail = halves.length === 2 ? part(halves[1]) : [];
+  const fill = 8 - head.length - tail.length;
+  if ((halves.length === 1 && fill !== 0) || (halves.length === 2 && fill < 1)) return ip;
+  const groups = [...head, ...Array<string>(fill).fill('0'), ...tail];
+  if (!groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return ip;
+  const full = groups.map((g) => g.padStart(4, '0'));
+  if (v4 !== null && full.slice(0, 5).every((g) => g === '0000') && full[5] === 'ffff') return v4.join('.');
+  return full.slice(0, 4).join('') + '::/64';
+}
+
 /** PHP's json_decode($x, true) turns JSON objects into arrays; this reads a key the same way. */
 export function field(a: unknown, k: string): unknown {
   if (a === null || typeof a !== 'object' || Array.isArray(a)) return null;

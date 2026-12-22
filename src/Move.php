@@ -560,6 +560,8 @@ trait Move
                 throw new HttpError(409, 'group_exists');
             }
             $leftover = true;
+        } else {
+            $this->requireRoomForGroup(); // a move in is the second way to make a group here
         }
         $clashes = [];
         $retired = [];
@@ -775,7 +777,7 @@ trait Move
         $this->q('DELETE FROM deliveries WHERE device_id = ?', [$old['id']]);
         $this->q('DELETE FROM tokens WHERE device_id = ?', [$old['id']]);
         $this->q('DELETE FROM challenges WHERE device_id = ?', [$old['id']]);
-        $this->q("UPDATE pairings SET status = 'cancelled' WHERE approver_id = ? AND status IN ('open', 'joined')", [$old['id']]);
+        $this->cancelPairingsOf($old['id']);
         $this->db->commit();
         return ['ok' => true, 'device' => $new];
     }

@@ -89,11 +89,13 @@ final class Dev
 }
 
 $now = 1796900000000;
-function call(string $m, string $path, $body = null, ?Dev $auth = null, string $ip = '10.0.0.1', ?int $at = null): array
+function call(string $m, string $path, $body = null, ?Dev $auth = null, string $ip = '10.0.0.1', ?int $at = null, array $h = []): array
 {
     global $db, $config, $now;
     $app = new App($db, $config, $at ?? $now);
-    $h = $auth && $auth->token ? ['authorization' => 'Bearer ' . $auth->token] : [];
+    if ($auth && $auth->token) {
+        $h['authorization'] = 'Bearer ' . $auth->token;
+    }
     return $app->handle($m, '/medmanager.stealthit.ca' . $path, is_string($body) ? $body : json_encode($body ?? new stdClass()), $h, $ip);
 }
 function signed(Dev $d, string $path, array $payload, string $ip = '10.0.0.1'): array
@@ -275,9 +277,10 @@ check(call('POST', '/v1/packets', packet($a, $group, 'changes', null, 1), $a)[0]
 // ---- expiry: undelivered packet older than 60 days sets resync
 [$st, $r] = call('POST', '/v1/packets', packet($a, $group, 'changes', null, 2), $a);
 $later = $now + 61 * 86400000;
-[$st, $r] = call('POST', '/v1/cron?key=cronsecret', null, null, '10.0.0.1', $later);
+[$st, $r] = call('POST', '/v1/cron', null, null, '10.0.0.1', $later, ['x-cron-key' => 'cronsecret']);
 check($st === 200 && $r['packets'] >= 1, 'cron expires packets ' . json_encode($r));
-check(call('POST', '/v1/cron?key=wrong', null, null, '10.0.0.1', $later)[0] === 403, 'cron key');
+check(call('POST', '/v1/cron', null, null, '10.0.0.1', $later, ['x-cron-key' => 'wrong'])[0] === 403, 'cron key');
+check(call('POST', '/v1/cron?key=cronsecret', null, null, '10.0.0.1', $later)[0] === 403, 'cron key not taken from the URL (PHP-19)');
 login($b);
 login($a);
 // tokens expired at $later? token was issued at $now; fetch at $now still OK
@@ -307,8 +310,8 @@ $gid = (string) $db->query("SELECT group_id FROM devices WHERE id = '{$a->id}'")
 $aResyncBefore = (int) $db->query("SELECT needs_resync FROM devices WHERE id = '{$a->id}'")->fetchColumn() === 1;
 $aSinceBefore = $db->query("SELECT resync_since FROM devices WHERE id = '{$a->id}'")->fetchColumn();
 $devBefore = (int) $db->query("SELECT COUNT(*) FROM devices WHERE group_id = '$gid'")->fetchColumn();
-check(call('POST', '/v1/admin/purge?key=wrong', ['group_prefix' => substr($gid, 0, 8)])[0] === 403, 'purge needs the cron key');
-[$st, $r] = call('POST', '/v1/admin/purge?key=cronsecret', ['group_prefix' => substr($gid, 0, 8), 'resync' => 'joined']);
+check(call('POST', '/v1/admin/purge', ['group_prefix' => substr($gid, 0, 8)], null, '10.0.0.1', null, ['x-cron-key' => 'wrong'])[0] === 403, 'purge needs the cron key');
+[$st, $r] = call('POST', '/v1/admin/purge', ['group_prefix' => substr($gid, 0, 8), 'resync' => 'joined'], null, '10.0.0.1', null, ['x-cron-key' => 'cronsecret']);
 check($st === 200 && $r['group'] === $gid, 'purge ' . json_encode($r));
 check((int) $db->query("SELECT COUNT(*) FROM packets WHERE group_id = '$gid'")->fetchColumn() === 0, 'purge empties packets');
 check((int) $db->query("SELECT COUNT(*) FROM devices WHERE group_id = '$gid'")->fetchColumn() === $devBefore, 'purge keeps devices');
@@ -432,6 +435,36 @@ try {
 }
 $db->exec("RENAME TABLE `{$pfx}pairings_off` TO `{$pfx}pairings`");
 check($thrown instanceof PDOException && !$db->inTransaction(), 'a database error in pairing start is not reported as code_in_use');
+
+// G12 / WRK-2: a challenge for an unknown device writes no rate-limit row
+$unknown = bin2hex(random_bytes(16));
+check(call('POST', '/v1/auth/challenge', ['device' => $unknown])[0] === 403, 'challenge for an unknown device');
+check((int) $db->query("SELECT COUNT(*) FROM rate_limits WHERE k LIKE 'chal:$unknown%'")->fetchColumn() === 0, 'no rate-limit row for an unknown device');
+check((int) $db->query("SELECT COUNT(*) FROM rate_limits WHERE k LIKE 'chal:{$a->id}:%'")->fetchColumn() === 1, 'challenges counted per device and address');
+// WRK-9: cleanup removes pending rows whose pairing is gone
+$db->prepare("INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created) VALUES (?, ?, 'x', 'x', 'pending', 0, ?)")
+    ->execute([$stray = bin2hex(random_bytes(16)), $group, $now]);
+call('POST', '/v1/cron', null, null, '10.0.0.1', null, ['x-cron-key' => 'cronsecret']);
+check($db->query("SELECT COUNT(*) FROM devices WHERE id = '$stray'")->fetchColumn() == 0, 'cleanup removes a pending row without an open pairing');
+// G12: max_groups and max_total_bytes from the config
+$cfgFull = $config + ['max_groups' => 1];
+$d9 = new Dev();
+$p9 = json_encode(['group' => bin2hex(random_bytes(16)), 'kdf' => $kdf, 'device' => $d9->devJson(), 'ts' => $now]);
+[$st, $r] = (new App($db, $cfgFull, $now))->handle('POST', '/v1/groups', json_encode(['p' => $p9, 's' => $d9->sig("mmcc v1 req\n/v1/groups\n$p9")]), [], '10.9.9.9');
+check($st === 507 && $r['error'] === 'server_full', 'config max_groups ' . json_encode($r));
+// the storage total is cached in the usage file
+$usage = sys_get_temp_dir() . '/mmcc-test-usage-' . bin2hex(random_bytes(4));
+file_put_contents($usage, json_encode(['bytes' => 10 ** 12, 'at' => $now]));
+$cfgCache = $config + ['usage_cache' => $usage, 'max_total_bytes' => 10 ** 13, 'max_groups' => 10 ** 6];
+[$st, $r] = (new App($db, $cfgCache, $now + 1000))->handle('POST', '/v1/groups', json_encode(['p' => $p9, 's' => $d9->sig("mmcc v1 req\n/v1/groups\n$p9")]), [], '10.9.9.9');
+check($st === 200, 'a cached total under the limit lets a group in ' . json_encode($r));
+$cfgCache['max_total_bytes'] = 10 ** 12;
+$d10 = new Dev();
+$p10 = json_encode(['group' => bin2hex(random_bytes(16)), 'kdf' => $kdf, 'device' => $d10->devJson(), 'ts' => $now]);
+[$st, $r] = (new App($db, $cfgCache, $now + 2000))->handle('POST', '/v1/groups', json_encode(['p' => $p10, 's' => $d10->sig("mmcc v1 req\n/v1/groups\n$p10")]), [], '10.9.9.9');
+$measured = json_decode((string) file_get_contents($usage), true);
+check($st === 200 && $measured['bytes'] < 10 ** 12 && $measured['at'] === $now + 2000, 'near the limit the total is measured again ' . json_encode($measured));
+unlink($usage);
 
 // ---- migrations run once per stamp
 $mdir = sys_get_temp_dir() . '/mmcc-test-migrations-' . bin2hex(random_bytes(4));

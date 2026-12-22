@@ -16,6 +16,7 @@ cat > "$TMP/config.php" <<EOF
   'dsn' => '$DSN', 'user' => '${MMCC_TEST_USER:-mmcc}', 'pass' => '${MMCC_TEST_PASS:-testpw}',
   'server_key' => '$KEY', 'cron_key' => 'cronsecret',
   'table_prefix' => '${MMCC_TEST_PREFIX:-}',
+  'max_groups' => 1000000, // the test database keeps the groups of every earlier run
   'test_mode' => true, // lets the tests set the clock and caller IP; never on a live server
 ];
 EOF

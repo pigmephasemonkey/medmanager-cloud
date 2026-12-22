@@ -50,8 +50,8 @@ const now = Date.now() + randomInt(1, 1000000);
 const ipBase = `10.${randomInt(0, 256)}.${randomInt(0, 256)}`;
 const IP = `${ipBase}.1`;
 
-async function call(m, path, body = null, auth = null, ip = IP, at = now) {
-  const headers = { 'X-MMCC-Test-Now': String(at), 'X-MMCC-Test-IP': ip };
+async function call(m, path, body = null, auth = null, ip = IP, at = now, extra = {}) {
+  const headers = { 'X-MMCC-Test-Now': String(at), 'X-MMCC-Test-IP': ip, ...extra };
   if (auth && auth.token) headers.Authorization = 'Bearer ' + auth.token;
   const init = { method: m, headers };
   if (m !== 'GET') {
@@ -69,11 +69,11 @@ async function call(m, path, body = null, auth = null, ip = IP, at = now) {
   return [res.status, json];
 }
 
-async function signed(d, path, payload, ip = IP, ts = now) {
+async function signed(d, path, payload, ip = IP, ts = now, extra = {}) {
   payload.device = { ...d.devJson(), ...(payload.device || {}) }; // like PHP's array +: the payload's own fields win
   payload.ts = ts;
   const p = JSON.stringify(payload);
-  return call('POST', path, { p, s: d.sig('mmcc v1 req\n' + path + '\n' + p) }, null, ip, ts);
+  return call('POST', path, { p, s: d.sig('mmcc v1 req\n' + path + '\n' + p) }, null, ip, ts, extra);
 }
 
 async function login(d, at = now) {
@@ -220,7 +220,65 @@ await pair(a, v, true, group);
   for (let i = 0; i < 5; i++) codes.push((await signed(x, '/v1/pairing/join', { code_hash: sha256('bad' + i) }, ip))[0]);
   check(codes.join() === '404,404,404,404,404', 'failed joins 404');
   check((await signed(x, '/v1/pairing/join', { code_hash: sha256('bad6') }, ip))[0] === 429, 'join rate limit');
+  // past the limit even the right code is refused (the limit is counted before the lookup)
+  const code = 'RATE' + randomInt(100000, 999999);
+  const [, pr] = await call('POST', '/v1/pairing', { code_hash: sha256(code) }, a);
+  check((await signed(x, '/v1/pairing/join', { code_hash: sha256(code) }, ip))[0] === 429, 'right code refused past the join limit');
+  // a right code gives its try back: 4 misses, a join, then a 5th miss is still a 404
+  const ip2 = `${ipBase}.10`;
+  for (let i = 0; i < 4; i++) await signed(x, '/v1/pairing/join', { code_hash: sha256('miss' + i) }, ip2);
+  const [jst] = await signed(x, '/v1/pairing/join', { code_hash: sha256(code) }, ip2);
+  check(jst === 200, 'join with the right code after 4 misses');
+  check((await signed(new Dev(), '/v1/pairing/join', { code_hash: sha256('miss5') }, ip2))[0] === 404, 'a successful join does not count as a miss');
+  check((await signed(new Dev(), '/v1/pairing/join', { code_hash: sha256('miss6') }, ip2))[0] === 429, 'the 6th try is refused');
+  await call('POST', `/v1/pairing/${pr.pairing}/cancel`, null, a);
+  // IPv6: addresses of one /64 share the limit
+  const net = `2001:db8:${randomInt(0, 65536).toString(16)}:${randomInt(0, 65536).toString(16)}`;
+  for (let i = 1; i <= 5; i++) await signed(new Dev(), '/v1/pairing/join', { code_hash: sha256('v6' + i) }, `${net}::${i}`);
+  check((await signed(new Dev(), '/v1/pairing/join', { code_hash: sha256('v6x') }, `${net}:0:0:0:99`))[0] === 429, 'an IPv6 /64 counts as one address');
 }
+
+// pairing start: at most 20 per device per hour
+{
+  const w = new Dev();
+  await pair(a, w, false, group, `${ipBase}.15`);
+  const st = [];
+  for (let i = 0; i < 21; i++) {
+    const [s1, r1] = await call('POST', '/v1/pairing', { code_hash: sha256('many' + i + hex(4)) }, w);
+    st.push(s1);
+    if (s1 === 200) await call('POST', `/v1/pairing/${r1.pairing}/cancel`, null, w);
+  }
+  check(st.slice(0, 20).every((x) => x === 200) && st[20] === 429, 'pairing start limit ' + st.join());
+  // revoking an approver removes the device waiting in its pairing, so that device can join again with its key
+  const code = 'GONE' + randomInt(100000, 999999);
+  const w2 = new Dev();
+  await pair(a, w2, false, group, `${ipBase}.16`);
+  await call('POST', '/v1/pairing', { code_hash: sha256(code) }, w2);
+  const n = new Dev();
+  check((await signed(n, '/v1/pairing/join', { code_hash: sha256(code) }, `${ipBase}.13`))[0] === 200, 'join the approver to be revoked');
+  check((await call('POST', `/v1/devices/${w2.id}/revoke`, null, a))[0] === 200, 'revoke the approver');
+  const code2 = 'BACK' + randomInt(100000, 999999);
+  const [, p2] = await call('POST', '/v1/pairing', { code_hash: sha256(code2) }, a);
+  const [js, jr] = await signed(n, '/v1/pairing/join', { code_hash: sha256(code2) }, `${ipBase}.13`);
+  check(js === 200, 'no pending row left behind by the revoke ' + JSON.stringify(jr));
+  await call('POST', `/v1/pairing/${p2.pairing}/cancel`, null, a);
+  // server-wide limits: 507 server_full (in test mode these headers set the limits for one request)
+  {
+    const ip = `${ipBase}.14`;
+    const [, kept] = await call('POST', '/v1/packets', packet(w, group, { to: [a.id] }), w); // so the server holds some bytes
+    let [st, r] = await signed(new Dev(), '/v1/groups', { group: hex(16), kdf }, ip, now, { 'X-MMCC-Test-Max-Groups': '1' });
+    check(st === 507 && r.error === 'server_full', 'no new group past max_groups ' + JSON.stringify(r));
+    [st, r] = await signed(new Dev(), '/v1/groups', { group: hex(16), kdf }, ip, now, { 'X-MMCC-Test-Max-Bytes': '1' });
+    check(st === 507 && r.error === 'server_full', 'no new group when the server is full ' + JSON.stringify(r));
+    [st, r] = await call('POST', '/v1/packets', packet(w, group), w, IP, now, { 'X-MMCC-Test-Max-Bytes': '1000' });
+    check(st === 507 && r.error === 'server_full', 'no upload past max_total_bytes ' + JSON.stringify(r));
+    [st, r] = await signed(new Dev(), '/v1/groups', { group: hex(16), kdf }, ip, now, { 'X-MMCC-Test-Max-Groups': '100000000' });
+    check(st === 200, 'a group under the limits ' + JSON.stringify(r));
+    check((await call('POST', '/v1/packets/ack', { pids: [kept.pid] }, a))[1].acked === 1, 'ack the kept packet');
+  }
+  check((await call('POST', `/v1/devices/${w.id}/revoke`, null, a))[0] === 200, 'revoke the extra writer');
+}
+
 
 // ---- packets
 let pid1;
@@ -263,6 +321,7 @@ let pid1;
   check((await call('POST', '/v1/packets', packet(b, group, { seq: 50 }), b))[1].error === 'seq_used', 'seq reuse refused');
   check((await call('POST', '/v1/packets', packet(b, group, { seq: 51, id: dupId }), b))[1].error === 'duplicate_packet', 'packet id reuse refused');
   check((await call('POST', '/v1/packets', packet(a, group, { bodyBytes: 5 * 1024 * 1024 }), a))[1].error === 'too_large', 'over 5 MB is 413');
+  check((await call('POST', '/v1/packets', 'x'.repeat(6 * 1024 * 1024 + 1), a))[0] === 413, 'a body over 6 MB is refused before it is read');
 
   [st, r] = await call('GET', '/v1/packets?kinds=changes,snapshot', null, b);
   check(st === 200 && r.packets.length === 1 && r.packets[0].pid === pid1 && r.more === false && r.resync === true, 'b fetch changes ' + JSON.stringify(r).slice(0, 200));
@@ -477,10 +536,10 @@ let pid1;
 {
   await call('POST', '/v1/packets', packet(a, group, { epoch: 2 }), a);
   const later = now + 61 * DAY;
-  let [st, r] = await call('POST', '/v1/cron?key=' + CRON, null, null, IP, later);
+  let [st, r] = await admin('/v1/cron', null, CRON, later);
   check(st === 200 && r.packets >= 1 && typeof r.tokens === 'number' && typeof r.challenges === 'number', 'cron expires packets ' + JSON.stringify(r));
-  check((await call('POST', '/v1/cron?key=wrong', null, null, IP, later))[0] === 403, 'cron key');
-  check((await admin('/v1/cron', {}, CRON, later))[0] === 200, 'cron key in header');
+  check((await admin('/v1/cron', null, 'wrong', later))[0] === 403, 'cron key');
+  check((await call('POST', '/v1/cron?key=' + CRON, null, null, IP, later))[0] === 403, 'cron key not taken from the URL');
   await login(b);
   await login(a);
   [st, r] = await call('GET', '/v1/packets', null, b);
@@ -524,7 +583,7 @@ check((await call('PUT', '/v1/devices/self', { name: 'a'.repeat(2001) }, b))[1].
   const aBefore = before.devices.find((d) => d.id === a.id);
   check((await admin('/v1/admin/purge', { group_prefix: group.slice(0, 8) }, 'wrong'))[0] === 403, 'purge needs the cron key');
   check((await admin('/v1/admin/purge', { group_prefix: 'zz' }))[1].error === 'bad_field', 'purge prefix checked');
-  let [st, r] = await call('POST', '/v1/admin/purge?key=' + CRON, { group_prefix: group.slice(0, 8), resync: 'joined' });
+  let [st, r] = await admin('/v1/admin/purge', { group_prefix: group.slice(0, 8), resync: 'joined' });
   check(st === 200 && r.group === group && r.packets_deleted === 1, 'purge ' + JSON.stringify(r));
   const pb = r.devices.find((d) => d.id === b.id);
   check(pb && pb.joined === '1' && pb.needs_resync === '1' && typeof pb.resync_since === 'string', 'purge device rows as PHP gives them ' + JSON.stringify(pb));

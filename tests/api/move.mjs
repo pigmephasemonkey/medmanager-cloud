@@ -55,13 +55,13 @@ const freshIp = () => `${ipBase}.${(ipN++ % 250) + 1}`;
 const IP = freshIp();
 
 async function cron(base, at) {
-  const [st, r] = await call(base, 'POST', '/v1/cron?key=' + CRON, null, null, at);
+  const [st, r] = await call(base, 'POST', '/v1/cron', null, null, at, IP, { 'X-Cron-Key': CRON });
   check(st === 200, 'cron ' + JSON.stringify(r));
   return r;
 }
 
-async function call(base, m, path, body = null, auth = null, at = now, ip = IP) {
-  const headers = { 'X-MMCC-Test-Now': String(at), 'X-MMCC-Test-IP': ip };
+async function call(base, m, path, body = null, auth = null, at = now, ip = IP, extra = {}) {
+  const headers = { 'X-MMCC-Test-Now': String(at), 'X-MMCC-Test-IP': ip, ...extra };
   if (auth && auth.token) headers.Authorization = 'Bearer ' + auth.token;
   const init = { method: m, headers };
   if (m !== 'GET') {

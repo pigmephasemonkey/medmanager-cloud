@@ -35,6 +35,7 @@ php_server() { # port dsn
   'dsn' => '$2', 'user' => '${MMCC_TEST_USER:-mmcc}', 'pass' => '${MMCC_TEST_PASS:-testpw}',
   'server_key' => '$(rand)', 'cron_key' => 'cronsecret',
   'move_key' => '$(newkey)', 'public_url' => 'http://127.0.0.1:$1',
+  'max_groups' => 1000000,
   'test_mode' => true,
 ];
 CFG

@@ -63,7 +63,7 @@ final class App
     /** @return array{0:int,1:array} status and JSON body */
     public function handle(string $method, string $uri, string $body, array $headers, string $ip): array
     {
-        $this->ip = $ip;
+        $this->ip = self::ipKey($ip);
         $this->device = null;
         try {
             $path = parse_url($uri, PHP_URL_PATH) ?: '/';
@@ -77,9 +77,6 @@ final class App
             if (preg_match(self::OPEN_ROUTES, $method . ' ' . $r) === 1) {
                 $this->ipLimit();
             }
-            if (random_int(1, 200) === 1) {
-                $this->cleanup();
-            }
             return [200, $this->route($method, $path, $body, $query, $headers)];
         } catch (HttpError $e) {
             if ($this->db->inTransaction()) {
@@ -91,6 +88,72 @@ final class App
                 $this->db->rollBack();
             }
             throw $e; // serve() logs it and answers 500
+        }
+    }
+
+    /**
+     * The key per-address limits count under: an IPv4 address as it is, an IPv6 address by its /64 (one household or
+     * one host gets a whole /64, so per-address keys would let it spread over 2^64 of them).
+     */
+    public static function ipKey(string $ip): string
+    {
+        $bin = @inet_pton($ip);
+        if ($bin === false) {
+            return $ip;
+        }
+        if (strlen($bin) === 16) {
+            if (substr($bin, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
+                return (string) inet_ntop(substr($bin, 12)); // IPv4-mapped
+            }
+            return bin2hex(substr($bin, 0, 8)) . '::/64';
+        }
+        return (string) inet_ntop($bin);
+    }
+
+    /** Server-wide limits (config max_groups, max_total_bytes): defaults 200 groups and 5 GB of stored packets. */
+    private function maxGroups(): int
+    {
+        $v = $this->config['max_groups'] ?? 200;
+        return is_int($v) && $v > 0 ? $v : 200;
+    }
+
+    private function maxTotalBytes(): int
+    {
+        $v = $this->config['max_total_bytes'] ?? 5 * 1024 * 1024 * 1024;
+        return is_int($v) && $v > 0 ? $v : 5 * 1024 * 1024 * 1024;
+    }
+
+    /**
+     * Bytes of all stored packets on this server. Summing every packet is a full table scan, so the answer is kept
+     * for a minute in a small file (config usage_cache, set by bootstrap.php next to the migration stamp) and measured
+     * again at once when this upload could bring the server near its limit.
+     */
+    private function serverBytes(int $adding): int
+    {
+        $cache = (string) ($this->config['usage_cache'] ?? '');
+        if ($cache !== '') {
+            $c = json_decode((string) @file_get_contents($cache), true);
+            if (is_array($c) && is_int($c['bytes'] ?? null) && is_int($c['at'] ?? null) && $this->now >= $c['at']
+                && $this->now - $c['at'] < 60000 && $c['bytes'] + $adding <= 0.9 * $this->maxTotalBytes()) {
+                return $c['bytes'];
+            }
+        }
+        $bytes = (int) ($this->one('SELECT COALESCE(SUM(size), 0) AS s FROM packets')['s'] ?? 0);
+        if ($cache !== '') {
+            $tmp = $cache . '.' . bin2hex(random_bytes(4));
+            if (@file_put_contents($tmp, json_encode(['bytes' => $bytes, 'at' => $this->now])) !== false && !@rename($tmp, $cache)) {
+                @unlink($tmp);
+            }
+        }
+        return $bytes;
+    }
+
+    /** 507 server_full when this server already holds max_groups groups or max_total_bytes of packets. */
+    private function requireRoomForGroup(): void
+    {
+        $n = (int) ($this->one('SELECT COUNT(*) AS n FROM sync_groups')['n'] ?? 0);
+        if ($n >= $this->maxGroups() || $this->serverBytes(0) >= $this->maxTotalBytes()) {
+            throw new HttpError(507, 'server_full', 'this server takes no more groups');
         }
     }
 
@@ -353,10 +416,15 @@ final class App
         $this->rateLimit('ip:' . $this->ip, 3000, 60000); // clients upload pictures 4 at a time
     }
 
+    /**
+     * The cron key comes in the X-Cron-Key header. A key in the URL (?key=) ends up in access logs and the host's
+     * statistics, so it is taken only when the config says 'cron_key_in_query' => true (for a web cron service that
+     * can't send headers).
+     */
     private function requireCronKey(array $q, array $headers): void
     {
         $key = (string) ($this->config['cron_key'] ?? '');
-        $given = (string) ($headers['x-cron-key'] ?? ($q['key'] ?? ''));
+        $given = (string) ($headers['x-cron-key'] ?? (($this->config['cron_key_in_query'] ?? false) === true ? ($q['key'] ?? '') : ''));
         if ($key === '' || !hash_equals($key, $given)) {
             throw new HttpError(403, 'forbidden');
         }
@@ -413,7 +481,6 @@ final class App
     private function authChallenge(array $in): array
     {
         $dev = $this->str($in, 'device', self::HEX32);
-        $this->rateLimit('chal:' . $dev, 30, 60000);
         $row = $this->one('SELECT d.status, g.state FROM devices d LEFT JOIN sync_groups g ON g.id = d.group_id WHERE d.id = ?', [$dev]);
         if ($row === null && $this->deviceMovedAway($dev)) {
             throw new HttpError(410, 'group_moved');
@@ -421,6 +488,9 @@ final class App
         if ($row === null || $row['status'] !== 'approved' || !in_array($row['state'], ['active', 'moving_out'], true)) {
             throw new HttpError(403, 'not_approved');
         }
+        // Counted only for a device that exists (an unknown id writes nothing), and per device and address, so a
+        // stranger who knows a device id can't use up that device's sign-ins.
+        $this->rateLimit('chal:' . $dev . ':' . $this->ip, 30, 60000);
         $c = self::b64u(random_bytes(32));
         $this->q('INSERT INTO challenges (challenge, device_id, expires) VALUES (?, ?, ?)', [$c, $dev, $this->now + 120000]);
         return ['challenge' => $c, 'expires' => $this->now + 120000];
@@ -474,6 +544,7 @@ final class App
             || $this->one('SELECT id FROM devices WHERE id = ?', [$did]) !== null) {
             throw new HttpError(409, 'exists');
         }
+        $this->requireRoomForGroup();
         $this->db->beginTransaction();
         $this->q('INSERT INTO sync_groups (id, epoch, kdf, created) VALUES (?, 1, ?, ?)',
             [$gid, json_encode(['alg' => 'pbkdf2-sha256', 'iter' => $iter, 'salt' => $salt]), $this->now]);
@@ -509,6 +580,7 @@ final class App
         $this->requireNotMoving();
         $codeHash = $this->str($in, 'code_hash', self::HEX64);
         $viewOnly = !empty($in['view_only']) ? 1 : 0;
+        $this->rateLimit('pair:' . $this->device['id'], 20, 3600000); // rows stay 7 days; a code clash is an oracle
         $id = bin2hex(random_bytes(16));
         try {
             $this->q('INSERT INTO pairings (id, group_id, code_hash, approver_id, view_only, status, created, expires) VALUES (?, ?, ?, ?, ?, \'open\', ?, ?)',
@@ -529,19 +601,32 @@ final class App
         $dev = $p['device'];
         $dh = $this->str($dev, 'dh_pub', self::B64U);
         self::pem($dh);
+        // Every try counts before the lookup (so parallel guesses can't pass the limit); a right code gives its try
+        // back, so the limit stays "5 failed joins per address in 10 minutes".
+        $this->rateLimit($key, 5, 600000);
         $row = $this->one('SELECT * FROM pairings WHERE code_hash = ? AND status = \'open\' AND expires > ?', [$codeHash, $this->now]);
         if ($row === null) {
-            $this->rateLimit($key, 5, 600000);
             throw new HttpError(404, 'no_pairing');
         }
+        $this->q('UPDATE rate_limits SET count = count - 1 WHERE k = ? AND count > 0', [$key]);
         $existing = $this->one('SELECT status FROM devices WHERE id = ?', [$dev['id']]);
         if ($existing !== null) {
             throw new HttpError(409, 'device_exists');
         }
         $this->db->beginTransaction();
-        $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created) VALUES (?, ?, ?, ?, \'pending\', ?, ?)',
-            [$dev['id'], $row['group_id'], $dev['sign_pub'], $dh, (int) $row['view_only'], $this->now]);
-        $this->q('UPDATE pairings SET status = \'joined\', new_device_id = ? WHERE id = ?', [$dev['id'], $row['id']]);
+        // Only while still open: of two joins with the same code one wins, and the other leaves no pending row.
+        if ($this->q('UPDATE pairings SET status = \'joined\', new_device_id = ? WHERE id = ? AND status = \'open\'', [$dev['id'], $row['id']])->rowCount() !== 1) {
+            throw new HttpError(404, 'no_pairing');
+        }
+        try {
+            $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created) VALUES (?, ?, ?, ?, \'pending\', ?, ?)',
+                [$dev['id'], $row['group_id'], $dev['sign_pub'], $dh, (int) $row['view_only'], $this->now]);
+        } catch (\PDOException $e) {
+            if (!self::isDuplicate($e)) {
+                throw $e;
+            }
+            throw new HttpError(409, 'device_exists');
+        }
         $this->db->commit();
         $approver = $this->one('SELECT id, sign_pub, dh_pub FROM devices WHERE id = ?', [$row['approver_id']]);
         $g = $this->group($row['group_id']);
@@ -736,10 +821,18 @@ final class App
         $this->q('UPDATE devices SET status = \'revoked\' WHERE id = ?', [$id]);
         $this->q('DELETE FROM tokens WHERE device_id = ?', [$id]);
         $this->q('DELETE FROM deliveries WHERE device_id = ? AND acked IS NULL', [$id]);
-        $this->q('UPDATE pairings SET status = \'cancelled\' WHERE approver_id = ? AND status IN (\'open\', \'joined\')', [$id]);
+        $this->cancelPairingsOf($id);
         $this->db->commit();
         $this->deleteDeliveredPackets();
         return ['ok' => true];
+    }
+
+    /** Cancels the open pairings a device started, and removes the devices that joined them and wait (pending). */
+    private function cancelPairingsOf(string $approver): void
+    {
+        $this->q('DELETE FROM devices WHERE status = \'pending\' AND id IN
+                  (SELECT new_device_id FROM pairings WHERE approver_id = ? AND status IN (\'open\', \'joined\') AND new_device_id IS NOT NULL)', [$approver]);
+        $this->q('UPDATE pairings SET status = \'cancelled\' WHERE approver_id = ? AND status IN (\'open\', \'joined\')', [$approver]);
     }
 
     // ---------------------------------------------------------------- packets
@@ -804,6 +897,9 @@ final class App
         $used = (int) ($this->one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', [$dev['group_id']])['s'] ?? 0);
         if ($used + strlen($body) > self::GROUP_QUOTA_BYTES) {
             throw new HttpError(507, 'quota');
+        }
+        if ($recipients !== [] && $this->serverBytes(strlen($body)) + strlen($body) > $this->maxTotalBytes()) {
+            throw new HttpError(507, 'server_full', 'this server is full');
         }
         if ($recipients === []) {
             return ['pid' => null, 'recipients' => 0];
@@ -955,8 +1051,9 @@ final class App
     private function backupFetch(array $in): array
     {
         $this->rateLimit('bk-ip:' . $this->ip, 5, 600000);
+        // No per-group limit: the token is 256 bits, and a per-group count let anyone who knows a group id lock its
+        // recovery (the per-address limit above stays).
         $gid = $this->str($in, 'group', self::HEX32);
-        $this->rateLimit('bk-group:' . $gid, 10, 3600000);
         $token = $this->str($in, 'token', self::B64U);
         $row = $this->one('SELECT * FROM backups WHERE group_id = ?', [$gid]);
         if ($row === null || !hash_equals($row['token_hash'], hash('sha256', $token))) {
@@ -980,6 +1077,15 @@ final class App
 
     // ---------------------------------------------------------------- maintenance
 
+    /**
+     * The hourly cleanup also runs after about 1 in 200 answers, for installs without a cron job. bootstrap.php runs it
+     * after the answer has gone out, so no client request waits for it or fails with it.
+     */
+    public static function cleanupDue(): bool
+    {
+        return random_int(1, 200) === 1;
+    }
+
     public function cleanup(): array
     {
         $c = $this->q('DELETE FROM challenges WHERE expires < ?', [$this->now])->rowCount();
@@ -993,6 +1099,10 @@ final class App
             }
         }
         $this->q('DELETE FROM pairings WHERE expires < ?', [$this->now - 7 * self::DAY]);
+        // Pending rows whose pairing is no longer open (left by older releases, or a lost race): nothing can approve them.
+        $this->q('DELETE FROM devices WHERE status = \'pending\' AND id NOT IN
+                  (SELECT new_device_id FROM pairings WHERE status IN (\'open\', \'joined\') AND new_device_id IS NOT NULL)');
+        $this->deleteDeliveredPackets(); // packets nobody waits for any more (G6)
         $old = $this->q('SELECT pid FROM packets WHERE expires < ?', [$this->now])->fetchAll(PDO::FETCH_COLUMN);
         foreach (array_chunk($old, 500) as $chunk) {
             $inq = implode(',', array_fill(0, count($chunk), '?'));

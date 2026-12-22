@@ -37,6 +37,38 @@ function testMode(env: Env): boolean {
   return env.MMCC_TEST_MODE === '1';
 }
 
+/**
+ * The request body, at most MAX_BODY_BYTES of it (as PHP reads at most 6 MB). A body that says it is bigger is refused
+ * before any of it is read; otherwise it is read piece by piece and cut at the limit, so a 100 MB body (the most
+ * Cloudflare passes on) never sits in the isolate's memory.
+ */
+async function readBody(req: Request): Promise<Uint8Array | null> {
+  const declared = req.headers.get('content-length');
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > MAX_BODY_BYTES) return null;
+  if (req.body === null) return new Uint8Array(0);
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  const reader = req.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = MAX_BODY_BYTES - n;
+    parts.push(value.length > room ? value.subarray(0, room) : value);
+    n += Math.min(value.length, room);
+    if (n >= MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
 async function serve(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   let status: number;
   let out: unknown;
@@ -46,14 +78,21 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     req.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
     let now = Date.now();
     let ip = headers['cf-connecting-ip'] ?? '';
+    let appEnv = env;
     if (testMode(env)) {
       if (/^\d{1,16}$/.test(headers['x-mmcc-test-now'] ?? '')) now = Number(headers['x-mmcc-test-now']);
       if (headers['x-mmcc-test-ip']) ip = headers['x-mmcc-test-ip'];
+      // the server-wide limits, for the tests of 507 server_full (PHP: the same headers in test mode)
+      const mg = headers['x-mmcc-test-max-groups'];
+      const mb = headers['x-mmcc-test-max-bytes'];
+      if (mg !== undefined || mb !== undefined) appEnv = { ...env, ...(mg !== undefined ? { MAX_GROUPS: mg } : {}), ...(mb !== undefined ? { MAX_TOTAL_BYTES: mb } : {}) };
     }
-    let body = new Uint8Array(await req.arrayBuffer());
-    if (body.length > MAX_BODY_BYTES) body = body.subarray(0, MAX_BODY_BYTES);
+    const body = await readBody(req);
+    if (body === null) {
+      return new Response(JSON.stringify({ error: 'too_large', message: 'too_large' }), { status: 413, headers: HEADERS });
+    }
     const url = new URL(req.url);
-    const app = new App(env, now, (p) => ctx.waitUntil(p));
+    const app = new App(appEnv, now, (p) => ctx.waitUntil(p));
     [status, out] = await app.handle(req.method, url.pathname, parseQuery(url.searchParams), body, headers, ip);
   } catch (e) {
     console.error('mmcc:', e instanceof Error ? `${e.name}: ${e.message}` : e);

@@ -237,7 +237,7 @@ final class MMCC_WP
         $https = strpos(home_url('/'), 'https://') === 0;
         return "# MedManager Cloud Connect server (" . self::MARK . "): only /v1/ is answered, by index.php.\n"
             . "# WordPress's rewrite rules don't apply in this folder, so WordPress doesn't load for these requests.\n"
-            . "Options -Indexes\nRewriteEngine On\nRewriteBase $base\n"
+            . "RewriteEngine On\nRewriteBase $base\n"
             . ($https ? "RewriteCond %{HTTPS} !=on\nRewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]\n" : '')
             . "RewriteRule ^index\\.php$ - [L]\nRewriteRule ^v1/ index.php [L]\nRewriteRule .* - [R=404,L]\n"
             . "SetEnvIf Authorization \"(.*)\" HTTP_AUTHORIZATION=\$1\n";

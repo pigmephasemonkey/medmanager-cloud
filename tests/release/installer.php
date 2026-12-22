@@ -69,6 +69,7 @@ usleep(800000);
 copy("$root/mminstall.cpanel.php", "$tmp/web/mminstall.cpanel.php");
 $page = (string) @file_get_contents('http://127.0.0.1:8096/mminstall.cpanel.php');
 check(str_contains($page, 'cPanel API token') && str_contains($page, 'Manage API Tokens'), 'GET shows the token form');
+check(str_contains($page, 'name="cpuser" value=""'), 'GET fills in no user name (PHP-22)');
 $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: application/x-www-form-urlencoded',
     'content' => http_build_query(['cpuser' => 'someone', 'token' => 'short', 'step' => 'install'])]]);
 $page = (string) @file_get_contents('http://127.0.0.1:8096/mminstall.cpanel.php', false, $ctx);
@@ -167,6 +168,29 @@ check(mmi_folder_is_free($site2), 'a folder with only cPanel\'s handler lines co
 $ht = mmi_cpanel_blocks($block) . "# MedManager Cloud Connect server: ...\nRewriteEngine On\n";
 check(str_starts_with($ht, $block), 'handler block kept in front');
 check(trim(mmi_cpanel_blocks($ht, true)) === '', 'our own .htaccess plus the block still counts as free');
+
+// PHP-22: between pages the token travels sealed, the key in a cookie
+$sealed = mmi_seal(['u' => 'mmitest', 't' => 'TOKEN1234567890ABCDEF'], $k);
+check(!str_contains((string) base64_decode(strtr($sealed, '-_', '+/')), 'TOKEN1234567890ABCDEF') && !str_contains($sealed, 'mmitest'), 'the sealed text holds neither token nor user');
+$_COOKIE['mmi_k'] = $k;
+check(mmi_unseal($sealed) === ['u' => 'mmitest', 't' => 'TOKEN1234567890ABCDEF'], 'unsealed with the cookie');
+$_COOKIE['mmi_k'] = mmi_b64u(random_bytes(32));
+check(mmi_unseal($sealed) === null && mmi_unseal('junk') === null, 'another cookie or junk opens nothing');
+unset($_COOKIE['mmi_k']);
+
+// PHP-7: installing into the installer's own folder keeps the installer reachable
+$rootHt = mmi_keep_installer(\MmCloud\Release::docrootHtaccess('/', false));
+check(strpos($rootHt, "RewriteRule ^mminstall\\.cpanel\\.php$ - [L]\nRewriteRule .* - [R=404,L]") !== false, 'the installer is let through before the 404 rule');
+check(mmi_keep_installer($rootHt) === $rootHt, 'only once');
+
+// PHP-6: the newest release by version from releases.atom; GitHub's "Latest" mark doesn't matter
+build_release($root, $gh, '2026.1222.1', $privPem); // built, but latest/download/ still names 1.0.0
+file_put_contents("$gh/releases.atom", '<feed><entry><link href="https://github.com/o/r/releases/tag/server-list"/></entry>'
+    . '<entry><link href="https://github.com/o/r/releases/tag/v1.0.0"/></entry><entry><link href="https://github.com/o/r/releases/tag/v2026.1222.1"/></entry></feed>');
+check(mmi_feed_versions(mmi_base()) === ['2026.1222.1', '1.0.0'], 'feed versions, newest first: ' . json_encode(mmi_feed_versions(mmi_base())));
+check(mmi_fetch_latest(mmi_base(), mmi_pubkey())['version'] === '2026.1222.1', 'the installer takes the newest server release');
+unlink("$gh/releases.atom");
+check(mmi_fetch_latest(mmi_base(), mmi_pubkey())['version'] === '1.0.0', 'without the feed: latest/download/ as before');
 
 echo $fails === 0 ? "OK: $checks checks, 0 failed\n" : "FAILED: $fails of $checks checks\n";
 exit($fails === 0 ? 0 : 1);

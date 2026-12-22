@@ -260,6 +260,30 @@ $kept = array_map('basename', glob("$home/releases/*", GLOB_ONLYDIR) ?: []);
 sort($kept);
 check($kept === ['2026.1220.1', '2026.1220.2', '2026.1221.1'], 'pruning keeps the current and two older date releases, removes 1.1.5: ' . implode(' ', $kept));
 
+// ---- PHP-6: the release is picked by version from releases.atom, not by GitHub's "Latest" mark
+$atom = function (array $tags) use ($gh): void {
+    $e = '';
+    foreach ($tags as $t) {
+        $e .= "<entry><id>tag:github.com,2008:Repository/1/$t</id><link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/o/r/releases/tag/$t\"/><title>$t</title></entry>\n";
+    }
+    file_put_contents("$gh/releases.atom", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n$e</feed>\n");
+};
+check(Release::feedUrl('https://github.com/o/r/releases') === 'https://github.com/o/r/releases.atom', 'feed address next to the releases');
+build_release($root, $gh, '2026.1222.1', $privPem);
+Release::removeTree("$gh/latest"); // the server-list release took the "Latest" mark: latest/download/ has no latest.json
+$atom(['server-list', 'v2026.1221.1', 'v2026.1222.1', 'v1.1.5', 'v1.0.0']);
+check(Release::feedVersions($base) === ['2026.1222.1', '2026.1221.1', '1.1.5', '1.0.0'], 'feed versions, newest first, server-list ignored: ' . json_encode(Release::feedVersions($base)));
+[$code, $out] = $run(['auto_update_level' => 'major']);
+check($code === 0 && str_contains($out, 'updated from 2026.1221.1 to 2026.1222.1'), 'update found through the feed without a "Latest" release: ' . $out);
+$atom(['v2026.1223.1', 'server-list', 'v2026.1222.1']); // listed, but its assets aren't there (yet)
+check(Release::fetchLatest($base, $pubPem)['version'] === '2026.1222.1', 'a listed release without latest.json: the next one');
+unlink("$gh/releases.atom");
+mkdir("$gh/latest/download", 0755, true);
+publish_latest($gh, '2026.1221.1');
+check(Release::fetchLatest($base, $pubPem)['version'] === '2026.1221.1', 'no feed: latest/download/ as before');
+[$code, $out] = $run(['auto_update_level' => 'major']);
+check($code === 0 && $out === '' && Release::current($home) === '2026.1222.1', 'an older "Latest" release is no downgrade');
+
 // ---- docroot files
 $ht = Release::docrootHtaccess('/mmcloud', true);
 check(str_contains($ht, 'RewriteBase /mmcloud/') && !str_contains($ht, 'stealthit') && str_contains($ht, 'HTTP_AUTHORIZATION'), 'docroot .htaccess');

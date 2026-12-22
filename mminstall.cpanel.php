@@ -368,6 +368,18 @@ function mmi_cpanel_blocks($htaccess, $rest = false)
     return preg_match_all($re, $htaccess, $m) ? implode("\n", $m[0]) . "\n" : '';
 }
 
+/**
+ * The site-folder .htaccess answers 404 for everything but /v1/. When the server goes into the installer's own folder,
+ * the installer must stay reachable until it has finished (its "Check again" posts back to it; it deletes itself once
+ * the server answers), so its name is let through before the catch-all.
+ */
+function mmi_keep_installer($ht)
+{
+    $rule = "RewriteRule ^mminstall\\.cpanel\\.php$ - [L]\n";
+    $pos = strpos($ht, 'RewriteRule .* - [R=404,L]');
+    return $pos === false || strpos($ht, $rule) !== false ? $ht : substr($ht, 0, $pos) . $rule . substr($ht, $pos);
+}
+
 /** PHP binary for cron jobs: the same PHP version as this site, else the system's php. */
 function mmi_php_binary()
 {
@@ -382,11 +394,53 @@ function mmi_php_binary()
 
 // ====================================================================== release download (before any release code is trusted)
 
-/** @return array parsed, signature-checked latest.json */
+/**
+ * The newest signed server release, picked by version from the release feed (releases.atom; tags v<version> only, so
+ * the server-list release and GitHub's "Latest" mark don't matter), as src/Release.php fetchLatest() does. Falls back
+ * to latest/download/ when the feed can't be read or none of its newest three releases has a good latest.json.
+ * @return array parsed, signature-checked latest.json
+ */
 function mmi_fetch_latest($base, $pem)
 {
-    list($s1, $raw) = mmi_http(rtrim($base, '/') . '/latest/download/latest.json', array('max' => 65536, 'timeout' => 30));
-    list($s2, $sig) = mmi_http(rtrim($base, '/') . '/latest/download/latest.json.sig', array('max' => 4096, 'timeout' => 30));
+    $base = rtrim($base, '/');
+    foreach (array_slice(mmi_feed_versions($base), 0, 3) as $v) {
+        try {
+            $j = mmi_fetch_signed("$base/download/v$v", $pem);
+            if ($j['version'] === $v) {
+                return $j;
+            }
+        } catch (Exception $e) {
+            // the next one, then latest/download/
+        }
+    }
+    return mmi_fetch_signed("$base/latest/download", $pem);
+}
+
+/** Server release versions named in the release feed, newest first (array() when it can't be read). */
+function mmi_feed_versions($base)
+{
+    $url = substr($base, -9) === '/releases' ? "$base.atom" : "$base/releases.atom";
+    list($st, $atom) = mmi_http($url, array('max' => 1048576, 'timeout' => 30));
+    if ($st !== 200 || !preg_match_all('#/releases/tag/v([0-9.]{5,20})["<?\#]#', $atom, $m)) {
+        return array();
+    }
+    $vs = array();
+    foreach (array_unique($m[1]) as $v) {
+        if (preg_match('/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/D', $v)) {
+            $vs[] = $v;
+        }
+    }
+    usort($vs, function ($a, $b) {
+        return version_compare($b, $a);
+    });
+    return $vs;
+}
+
+/** latest.json from one folder of release assets, signature checked. */
+function mmi_fetch_signed($dir, $pem)
+{
+    list($s1, $raw) = mmi_http("$dir/latest.json", array('max' => 65536, 'timeout' => 30));
+    list($s2, $sig) = mmi_http("$dir/latest.json.sig", array('max' => 4096, 'timeout' => 30));
     if ($s1 !== 200 || $s2 !== 200) {
         throw new RuntimeException("could not download latest.json from GitHub (HTTP $s1 / $s2): " . ($s1 === 0 ? $raw : ($s2 === 0 ? $sig : '')));
     }
@@ -396,7 +450,8 @@ function mmi_fetch_latest($base, $pem)
         throw new RuntimeException('latest.json: the signature check failed, so nothing was installed.');
     }
     $j = json_decode($raw, true);
-    if (!is_array($j) || !isset($j['version']) || !preg_match('/^\d{1,6}\.\d{1,6}\.\d{1,6}$/', $j['version']) || empty($j['assets'])) {
+    if (!is_array($j) || !isset($j['version']) || !is_string($j['version'])
+        || !preg_match('/^\d{1,6}\.\d{1,6}\.\d{1,6}$/D', $j['version']) || empty($j['assets'])) {
         throw new RuntimeException('latest.json: bad format');
     }
     return $j;
@@ -636,6 +691,9 @@ function mmi_install(MmiCpanel $cp, array $opt, array &$log)
     }
     $oldHt = (string) @file_get_contents("$target/.htaccess");
     $ht = mmi_cpanel_blocks($oldHt) . \MmCloud\Release::docrootHtaccess($urlDir === '' ? '/' : $urlDir, mmi_is_https());
+    if ($opt['folder'] === '') {
+        $ht = mmi_keep_installer($ht); // this installer lives in the same folder: "Check again" must still reach it
+    }
     \MmCloud\Release::writeFile("$target/index.php", \MmCloud\Release::docrootIndex($app), 0644);
     \MmCloud\Release::writeFile("$target/.htaccess", $ht, 0644);
     $log[] = array(true, "Site files written: $target/index.php and .htaccess (only /v1/ is answered).");
@@ -717,12 +775,58 @@ function mmi_list(array $items)
     return $s . '</ul>';
 }
 
+/**
+ * The token between pages: the pages carry it only encrypted (AES-256-GCM), and the key is in an HttpOnly cookie, so
+ * neither the HTML (form restore, "save page") nor the server's disk ever holds it in the clear.
+ */
+function mmi_seal(array $v, &$keyOut = null)
+{
+    $key = random_bytes(32);
+    $keyOut = mmi_b64u($key);
+    $nonce = random_bytes(12);
+    $ct = openssl_encrypt(json_encode($v), 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $nonce, $tag);
+    if ($ct === false) {
+        return null;
+    }
+    mmi_cookie($keyOut);
+    return mmi_b64u($nonce . $ct . $tag);
+}
+
+/** @return array|null what mmi_seal() sealed, with this browser's cookie */
+function mmi_unseal($sealed)
+{
+    $key = base64_decode(strtr(isset($_COOKIE['mmi_k']) ? (string) $_COOKIE['mmi_k'] : '', '-_', '+/'), true);
+    $raw = base64_decode(strtr((string) $sealed, '-_', '+/'), true);
+    if ($key === false || strlen($key) !== 32 || $raw === false || strlen($raw) < 29) {
+        return null;
+    }
+    $plain = openssl_decrypt(substr($raw, 12, -16), 'aes-256-gcm', $key, OPENSSL_RAW_DATA, substr($raw, 0, 12), substr($raw, -16));
+    $v = $plain === false ? null : json_decode($plain, true);
+    return is_array($v) ? $v : null;
+}
+
+function mmi_unseal_end()
+{
+    mmi_cookie('');
+}
+
+/** The key cookie (written by hand: setcookie() takes SameSite only from PHP 7.3, and this page runs on older PHP too). */
+function mmi_cookie($value)
+{
+    if (headers_sent()) {
+        return;
+    }
+    $path = preg_replace('#[^A-Za-z0-9/._~-]#', '', mmi_url_dir());
+    header('Set-Cookie: mmi_k=' . $value . '; Path=' . ($path === '' ? '/' : $path) . '; HttpOnly; SameSite=Strict'
+        . ($value === '' ? '; Max-Age=0' : '') . (mmi_is_https() ? '; Secure' : ''), false);
+}
+
 function mmi_form($user, $err)
 {
     $b = $err !== '' ? '<p class="box">' . h($err) . '</p>' : '';
     $b .= '<p>This sets up the MedManager Cloud Connect sync server on this site. It needs a cPanel API token: in cPanel open '
         . '<b>Security &gt; Manage API Tokens</b>, choose <b>Create</b>, give it a name (e.g. "mminstall") and an expiry date, and copy the token. '
-        . 'The token is used for this run only and is never saved. You can revoke it afterwards.</p>'
+        . 'The token is used for this run only and is never saved (between the installer\'s pages it travels encrypted, with the key in a cookie). You can revoke it afterwards.</p>'
         . '<form method="post" autocomplete="off"><input type="hidden" name="step" value="check">'
         . '<label for="u">cPanel user name</label><input type="text" id="u" name="cpuser" value="' . h($user) . '" required>'
         . '<label for="t">cPanel API token</label><input type="password" id="t" name="token" required>'
@@ -737,11 +841,20 @@ function mmi_main()
         exit(1);
     }
     $post = $_SERVER['REQUEST_METHOD'] === 'POST';
-    $user = $post && isset($_POST['cpuser']) ? trim((string) $_POST['cpuser']) : mmi_cpanel_user();
     if (!$post) {
-        mmi_form($user, '');
+        mmi_form('', ''); // no user name filled in: anyone who opens a left-over installer would see it
     }
-    $token = isset($_POST['token']) ? trim((string) $_POST['token']) : '';
+    if (isset($_POST['token'])) { // the token form
+        $user = isset($_POST['cpuser']) ? trim((string) $_POST['cpuser']) : '';
+        $token = trim((string) $_POST['token']);
+    } else { // a later page: the sealed token and this browser's cookie
+        $s = mmi_unseal(isset($_POST['s']) ? $_POST['s'] : '');
+        if ($s === null || !is_string(isset($s['u']) ? $s['u'] : null) || !is_string(isset($s['t']) ? $s['t'] : null)) {
+            mmi_form('', 'Enter the cPanel user name and API token again (the installer\'s page was opened anew or its cookie is gone).');
+        }
+        $user = $s['u'];
+        $token = $s['t'];
+    }
     if (!preg_match('/^[a-z0-9_.-]{1,64}$/i', $user) || !preg_match('/^[A-Za-z0-9]{16,128}$/', $token)) {
         mmi_form($user, 'Enter your cPanel user name and an API token (letters and digits).');
     }
@@ -762,7 +875,8 @@ function mmi_main()
     // From the token form (no level yet) automatic updates start ticked; later pages send the checkbox.
     $auto = isset($_POST['level']) ? !empty($_POST['auto_update']) : true;
     $level = isset($_POST['level']) && in_array($_POST['level'], array('patch', 'minor', 'major'), true) ? $_POST['level'] : 'minor';
-    $keep = array('cpuser' => $user, 'token' => $token);
+    $sealed = mmi_seal(array('u' => $user, 't' => $token));
+    $keep = $sealed !== null ? array('s' => $sealed) : array('cpuser' => $user, 'token' => $token);
     $panel = 'https://' . mmi_site_host() . ':2083';
 
     if ($step === 'php') {
@@ -878,6 +992,7 @@ function mmi_done(array $info, array $log, array $keep, $folder, $level, $auto)
     $b .= '<h2>Address for MedManager</h2><p>In MedManager, open <b>Cloud Connect</b> and enter this server address:</p>'
         . '<p class="addr">' . h($info['public_url']) . '</p>';
     if ($info['smoke'] === null) {
+        mmi_unseal_end();
         $deleted = @unlink(__FILE__);
         $b .= $deleted ? '<p>The installer has deleted itself.</p>'
             : '<p class="box">Delete this installer file now (' . h(__FILE__) . '): it could not delete itself.</p>';

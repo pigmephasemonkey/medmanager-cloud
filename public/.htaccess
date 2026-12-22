@@ -1,4 +1,4 @@
-Options -Indexes
+# No "Options -Indexes" (a 500 on hosts that don't allow Options here); the last rule answers 404 for a listing.
 RewriteEngine On
 # Let's Encrypt (CertSage) writes challenges under the main site; keep sending them there.
 RewriteRule ^\.well-known/acme-challenge/([A-Za-z0-9_-]+)$ http://dev.stealthit.ca/.well-known/acme-challenge/$1 [R=302,L]

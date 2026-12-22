@@ -240,18 +240,60 @@ PEM;
     }
 
     /**
-     * Downloads latest.json and latest.json.sig and checks the signature. Refuses on any failure.
+     * The newest signed server release: latest.json and latest.json.sig, signature checked. Refuses on any failure.
+     *
+     * The release is picked by version from the repository's release feed (releases.atom: the newest releases, no
+     * API call, so no 60-an-hour limit shared by every account on a host), among tags v<version> only: other releases
+     * (server-list) are ignored, and GitHub's "Latest" mark doesn't matter. When the feed can't be read or names no
+     * usable release, GitHub's latest/download/ address is used, as before.
      * @return array parsed latest.json
      */
     public static function fetchLatest(string $base = self::BASE_URL, string $publicPem = self::PUBLIC_KEY): array
     {
         $base = rtrim($base, '/');
-        $raw = self::http("$base/latest/download/latest.json", self::MAX_JSON, 30);
-        $sig = self::http("$base/latest/download/latest.json.sig", 4096, 30);
+        foreach (array_slice(self::feedVersions($base), 0, 3) as $v) {
+            try {
+                $j = self::fetchSigned("$base/download/v$v", $publicPem);
+                if ($j['version'] === $v) {
+                    return $j;
+                }
+            } catch (\Throwable $e) {
+                // try the next one, then latest/download/
+            }
+        }
+        return self::fetchSigned("$base/latest/download", $publicPem);
+    }
+
+    /** latest.json and its signature from one folder of release assets. */
+    private static function fetchSigned(string $dir, string $publicPem): array
+    {
+        $raw = self::http("$dir/latest.json", self::MAX_JSON, 30);
+        $sig = self::http("$dir/latest.json.sig", 4096, 30);
         if (!self::verify($raw, $sig, $publicPem)) {
             throw new \RuntimeException('latest.json: signature check failed');
         }
         return self::parseLatest($raw);
+    }
+
+    /** The feed's URL: <base>.atom for GitHub's .../releases, else <base>/releases.atom (the tests' local folder). */
+    public static function feedUrl(string $base): string
+    {
+        $base = rtrim($base, '/');
+        return str_ends_with($base, '/releases') ? "$base.atom" : "$base/releases.atom";
+    }
+
+    /** Server release versions named in the release feed, newest first; [] when it can't be read. @return string[] */
+    public static function feedVersions(string $base): array
+    {
+        try {
+            $atom = self::http(self::feedUrl($base), 1024 * 1024, 30);
+        } catch (\Throwable $e) {
+            return [];
+        }
+        preg_match_all('#/releases/tag/v([0-9.]{5,20})["<?\#]#', $atom, $m);
+        $vs = array_values(array_unique(array_filter($m[1], [self::class, 'isVersion'])));
+        usort($vs, fn(string $a, string $b): int => self::compare($b, $a));
+        return $vs;
     }
 
     /** @return array the asset entry of one kind ("php" or "wordpress") */
@@ -482,13 +524,17 @@ PEM;
             . "require \$f;\n";
     }
 
-    /** The docroot .htaccess: public/.htaccess without the original host's Let's Encrypt rule, with RewriteBase. */
+    /**
+     * The docroot .htaccess: public/.htaccess without the original host's Let's Encrypt rule, with RewriteBase. No
+     * "Options -Indexes": hosts whose AllowOverride leaves out Options answer 500 for the whole folder because of it,
+     * and the catch-all 404 rule already hides a listing.
+     */
     public static function docrootHtaccess(string $base, bool $forceHttps): string
     {
         $base = '/' . trim($base, '/') . '/';
         $base = $base === '//' ? '/' : $base;
         return "# MedManager Cloud Connect server: only /v1/ is answered (by index.php); everything else is 404.\n"
-            . "Options -Indexes\nRewriteEngine On\nRewriteBase $base\n"
+            . "RewriteEngine On\nRewriteBase $base\n"
             . ($forceHttps ? "RewriteCond %{HTTPS} !=on\nRewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]\n" : '')
             . "RewriteRule ^index\\.php$ - [L]\nRewriteRule ^v1/ index.php [L]\nRewriteRule .* - [R=404,L]\n"
             . "SetEnvIf Authorization \"(.*)\" HTTP_AUTHORIZATION=\$1\n";

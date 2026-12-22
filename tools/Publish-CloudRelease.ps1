@@ -149,7 +149,9 @@ if (-not $NoUpload) {
 Step 'PHP checks'
 $php = Get-Command php -ErrorAction SilentlyContinue
 if ($php) {
-    $files = (Invoke-Git ls-files '*.php') -split "`n" | Where-Object { $_ }
+    # The pathspec is filtered here, not passed to git: PowerShell on Linux and macOS expands a wildcard argument of a
+    # native command against the current folder, so ls-files '*.php' listed only the top folder's PHP files there.
+    $files = @((Invoke-Git ls-files) -split "`n" | Where-Object { $_ -like '*.php' })
     foreach ($f in $files) {
         $out = & php -l $f 2>&1
         if ($LASTEXITCODE -ne 0) { Fail "php -l $f`n$out" }

@@ -49,6 +49,10 @@ export const TOKEN_MS = 12 * 3600000;
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const B64U = /^[A-Za-z0-9_-]+$/;
+/** A sealed device name: the same limit as PUT /v1/devices/self, wherever a name is stored (PHP B64U_NAME). */
+const B64U_NAME = /^[A-Za-z0-9_-]{1,2000}$/;
+/** A move proof (gkp, pwp): b64url of 32 bytes (PHP B64U_PROOF). */
+const B64U_PROOF = /^[A-Za-z0-9_-]{1,100}$/;
 /** PHP '/^.{1,10000}$/s' counts bytes. */
 const ANY: Check = (s) => {
   const n = byteLength(s);
@@ -380,7 +384,7 @@ export class App {
     const did = dev.id;
     const dh = this.str(dev, 'dh_pub', B64U);
     await importP256(dh);
-    const name = field(dev, 'name') !== null ? this.str(dev, 'name', B64U) : null;
+    const name = field(dev, 'name') !== null ? this.str(dev, 'name', B64U_NAME) : null;
     if ((await this.one('SELECT id FROM sync_groups WHERE id = ?', gid)) !== null
       || (await this.one('SELECT id FROM devices WHERE id = ?', did)) !== null) {
       throw new HttpError(409, 'exists');
@@ -419,7 +423,9 @@ export class App {
     try {
       await this.run("INSERT INTO pairings (id, group_id, code_hash, approver_id, view_only, status, created, expires) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
         id, this.dev.group_id, codeHash, this.dev.id, viewOnly, this.now, this.now + 600000);
-    } catch {
+    } catch (e) {
+      // Only the unique code index means "in use"; a refused write (daily limit, full database) is the server's error.
+      if (!/UNIQUE/i.test(String(e))) throw e;
       throw new HttpError(409, 'code_in_use');
     }
     return { pairing: id, expires: this.now + 600000 };
@@ -588,6 +594,10 @@ export class App {
     this.requireNotMoving();
     const target = await this.one('SELECT * FROM devices WHERE id = ? AND group_id = ?', id, this.dev.group_id);
     if (target === null) throw new HttpError(404, 'no_device');
+    // A rotated row stays rotated (it approved its successor's key; see PHP deviceRevoke), a revoked row stays revoked.
+    if (!(target.status === 'approved' || target.status === 'pending')) {
+      throw new HttpError(409, 'not_revocable', 'the device is ' + String(target.status));
+    }
     await this.db.batch([
       this.db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").bind(id),
       this.db.prepare('DELETE FROM tokens WHERE device_id = ?').bind(id),
@@ -980,8 +990,8 @@ export class App {
     const o = this.str(input, 'o', OBJ);
     if (byteLength(o) > 1000000) throw new HttpError(413, 'too_large');
     const s = this.str(input, 's', B64U);
-    const gkp = this.str(input, 'gkp', B64U);
-    const pwp = this.str(input, 'pwp', B64U);
+    const gkp = this.str(input, 'gkp', B64U_PROOF);
+    const pwp = this.str(input, 'pwp', B64U_PROOF);
     let order: unknown = null;
     try {
       order = JSON.parse(o);
@@ -1021,7 +1031,7 @@ export class App {
       const id = this.str(d, 'id', HEX32);
       this.str(d, 'sign_pub', B64U);
       this.str(d, 'dh_pub', B64U);
-      for (const [k, pat] of [['name', B64U], ['approved_by', HEX32], ['approval', B64U], ['replaced_by', HEX32]] as const) {
+      for (const [k, pat] of [['name', B64U_NAME], ['approved_by', HEX32], ['approval', B64U], ['replaced_by', HEX32]] as const) {
         if (field(d, k) !== null) this.str(d, k, pat);
       }
       const st = field(d, 'status');
@@ -1455,7 +1465,8 @@ export class App {
     ];
     const blob = field(backup, 'blob');
     const tokenHash = field(backup, 'token_hash');
-    if (isArr(backup) && typeof blob === 'string' && typeof tokenHash === 'string' && HEX64.test(tokenHash)) {
+    if (isArr(backup) && typeof blob === 'string' && typeof tokenHash === 'string' && HEX64.test(tokenHash)
+      && byteLength(blob) <= 20000 && B64U.test(blob)) {
       const enc = b64u(await gcmSeal(this.serverKey(), utf8(blob), gid, randomBytes(12)));
       stmts.push(this.db.prepare('REPLACE INTO backups (group_id, token_hash, blob_enc, updated) VALUES (?, ?, ?, ?)').bind(gid, tokenHash, enc, this.now));
     }
@@ -1527,7 +1538,7 @@ export class App {
     const dh = this.str(input, 'dh_pub', B64U);
     await importP256(pub);
     await importP256(dh);
-    const name = field(input, 'name') !== null ? this.str(input, 'name', B64U) : null;
+    const name = field(input, 'name') !== null ? this.str(input, 'name', B64U_NAME) : null;
     const approval = this.str(input, 'approval', B64U);
     const proof = this.str(input, 'proof', B64U);
     const nw = await deviceIdOf(pub);

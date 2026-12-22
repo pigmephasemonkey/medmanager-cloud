@@ -172,6 +172,9 @@ check((await signed(a, '/v1/groups', { group, kdf }))[1].error === 'exists', 'cr
   check((await signed(new Dev(), '/v1/groups', { group: hex(16), kdf, device: { dh_pub: 'AAAA' } }))[1].error === 'bad_key', 'dh key must be P-256');
   const big = JSON.stringify({ group: hex(16), kdf, device: d0.devJson(), ts: now, pad: 'x'.repeat(200001) });
   check((await call('POST', '/v1/groups', { p: big, s: d0.sig('x') }))[0] === 413, 'signed payload too large');
+  // the same field rules on both servers: no trailing newline after a hex id, names at most 2000 characters
+  check((await signed(new Dev(), '/v1/groups', { group: hex(16) + '\n', kdf }))[1].error === 'bad_field', 'group id with a trailing newline');
+  check((await signed(new Dev(), '/v1/groups', { group: hex(16), kdf, device: { name: 'a'.repeat(2001) } }))[1].error === 'bad_field', 'device name too long');
 }
 
 // ---- auth
@@ -460,6 +463,8 @@ let pid1;
   check(st === 200, 'revoke');
   check((await call('GET', '/v1/devices', null, v))[0] === 401, 'revoked token dead');
   check((await login(v))[0] === 403, 'revoked cannot log in');
+  const [nst, nr] = await call('POST', `/v1/devices/${v.id}/revoke`, null, a);
+  check(nst === 409 && nr.error === 'not_revocable', 'a revoked device cannot be revoked again ' + JSON.stringify(nr));
   check((await call('POST', '/v1/groups/epoch', { epoch: 3 }, a))[1].error === 'epoch_conflict', 'epoch must be +1');
   const [est, er] = await call('POST', '/v1/groups/epoch', { epoch: 2 }, a);
   check(est === 200 && er.epoch === 2, 'epoch bump');

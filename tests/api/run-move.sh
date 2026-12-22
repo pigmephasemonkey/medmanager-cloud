@@ -4,8 +4,10 @@
 #   sh tests/api/run-move.sh php-php         (or workers-workers, php-workers, workers-php)
 # Env: MMCC_TEST_DSN / MMCC_TEST_DSN2 / MMCC_TEST_USER / MMCC_TEST_PASS for the two PHP databases
 # (defaults: mmcc_test and mmcc_test2 on localhost, user mmcc, password testpw).
+# Ports: MOVE_PHP1/MOVE_PHP2 (default 8091/8092), MOVE_W1/MOVE_W2 (default 8793/8795).
 # Every server gets its own random move key and its own address as its public URL.
 set -eu
+P1=${MOVE_PHP1:-8091}; P2=${MOVE_PHP2:-8092}; W1=${MOVE_W1:-8793}; W2=${MOVE_W2:-8795}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 PAIRS=${*:-php-php workers-workers php-workers workers-php}
 TMP=$(mktemp -d)
@@ -50,20 +52,20 @@ workers_server() { # port
 }
 case " $PAIRS " in *workers*) [ -d "$ROOT/workers/node_modules" ] || (cd "$ROOT/workers" && npm install --no-audit --no-fund) ;; esac
 case " $PAIRS " in *php*)
-  php_server 8091 "${MMCC_TEST_DSN:-mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4}"
-  php_server 8092 "${MMCC_TEST_DSN2:-mysql:host=localhost;dbname=mmcc_test2;charset=utf8mb4}" ;;
+  php_server "$P1" "${MMCC_TEST_DSN:-mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4}"
+  php_server "$P2" "${MMCC_TEST_DSN2:-mysql:host=localhost;dbname=mmcc_test2;charset=utf8mb4}" ;;
 esac
 case " $PAIRS " in *workers*)
-  workers_server 8793; workers_server 8795
-  wait_up 8793 "$TMP/workers-8793.log"; wait_up 8795 "$TMP/workers-8795.log" ;;
+  workers_server "$W1"; workers_server "$W2"
+  wait_up "$W1" "$TMP/workers-$W1.log"; wait_up "$W2" "$TMP/workers-$W2.log" ;;
 esac
 FAIL=0
 for pair in $PAIRS; do
   case $pair in
-    php-php) A=8091 B=8092 ;;
-    workers-workers) A=8793 B=8795 ;;
-    php-workers) A=8091 B=8795 ;;
-    workers-php) A=8793 B=8092 ;;
+    php-php) A=$P1 B=$P2 ;;
+    workers-workers) A=$W1 B=$W2 ;;
+    php-workers) A=$P1 B=$W2 ;;
+    workers-php) A=$W1 B=$P2 ;;
     *) echo "unknown pair $pair"; exit 2 ;;
   esac
   echo "== $pair"

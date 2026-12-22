@@ -115,8 +115,8 @@ trait Move
             throw new HttpError(413, 'too_large');
         }
         $s = $this->str($in, 's', self::B64U);
-        $gkp = $this->str($in, 'gkp', self::B64U);
-        $pwp = $this->str($in, 'pwp', self::B64U);
+        $gkp = $this->str($in, 'gkp', self::B64U_PROOF);
+        $pwp = $this->str($in, 'pwp', self::B64U_PROOF);
         $order = json_decode($o, true);
         if (!is_array($order) || ($order['v'] ?? null) !== 1 || ($order['type'] ?? null) !== 'move') {
             throw new HttpError(400, 'bad_order');
@@ -159,7 +159,7 @@ trait Move
             $id = $this->str($d, 'id', self::HEX32);
             $this->str($d, 'sign_pub', self::B64U);
             $this->str($d, 'dh_pub', self::B64U);
-            foreach (['name' => self::B64U, 'approved_by' => self::HEX32, 'approval' => self::B64U, 'replaced_by' => self::HEX32] as $k => $pat) {
+            foreach (['name' => self::B64U_NAME, 'approved_by' => self::HEX32, 'approval' => self::B64U, 'replaced_by' => self::HEX32] as $k => $pat) {
                 if (($d[$k] ?? null) !== null) {
                     $this->str($d, $k, $pat);
                 }
@@ -660,7 +660,7 @@ trait Move
             $this->q("UPDATE devices SET needs_resync = 1, resync_since = ? WHERE id = ? AND group_id = ? AND status = 'approved'", [$this->now, $id, $gid]);
         }
         if (is_array($backup) && is_string($backup['blob'] ?? null) && is_string($backup['token_hash'] ?? null)
-            && preg_match(self::HEX64, $backup['token_hash'])) {
+            && preg_match(self::HEX64, $backup['token_hash']) && strlen($backup['blob']) <= 20000 && preg_match(self::B64U, $backup['blob'])) {
             $nonce = random_bytes(12);
             $ct = openssl_encrypt($backup['blob'], 'aes-256-gcm', $this->serverKey(), OPENSSL_RAW_DATA, $nonce, $tag, $gid);
             $this->q('REPLACE INTO backups (group_id, token_hash, blob_enc, updated) VALUES (?, ?, ?, ?)',
@@ -751,7 +751,7 @@ trait Move
         $dh = $this->str($in, 'dh_pub', self::B64U);
         self::pem($pub);
         self::pem($dh);
-        $name = ($in['name'] ?? null) !== null ? $this->str($in, 'name', self::B64U) : null;
+        $name = ($in['name'] ?? null) !== null ? $this->str($in, 'name', self::B64U_NAME) : null;
         $approval = $this->str($in, 'approval', self::B64U);
         $proof = $this->str($in, 'proof', self::B64U);
         $new = self::deviceIdOf($pub);

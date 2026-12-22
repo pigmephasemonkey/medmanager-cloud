@@ -208,6 +208,7 @@ function receiptOk(rec, base, h, phase) {
   const nb = dl2.devices.find((d) => d.id === b2.id);
   check(ob?.status === 'rotated' && ob?.replaced_by === b2.id && ob?.rotate === undefined, 'old row rotated ' + j(ob));
   check(nb?.status === 'approved' && nb?.approved_by === b.id && nb?.view_only === false && nb?.rotate === undefined, 'new row approved by its predecessor ' + j(nb));
+  err(await call(OLD, 'POST', `/v1/devices/${b.id}/revoke`, null, g.a), 'not_revocable', 'a rotated row cannot be revoked (its successor\'s approval chain needs it)');
   const [, pk] = await call(OLD, 'GET', '/v1/packets', null, b2);
   check(pk.packets?.length === 1, 'undelivered packets move to the new key');
 }

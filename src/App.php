@@ -86,7 +86,18 @@ final class App
                 $this->db->rollBack();
             }
             return [$e->status, ['error' => $e->err, 'message' => $e->getMessage()] + $e->extra];
+        } catch (Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $e; // serve() logs it and answers 500
         }
+    }
+
+    /** A duplicate-key error (SQLSTATE 23000, MySQL 1062); any other database error is the server's own failure. */
+    private static function isDuplicate(\PDOException $e): bool
+    {
+        return (string) $e->getCode() === '23000' && (int) ($e->errorInfo[1] ?? 0) === 1062;
     }
 
     private function route(string $m, string $path, string $body, array $q, array $headers): array
@@ -226,9 +237,14 @@ final class App
         return $v;
     }
 
-    private const HEX32 = '/^[0-9a-f]{32}$/';
-    private const HEX64 = '/^[0-9a-f]{64}$/';
+    // D: "$" is the end of the string, not also before a final newline (the Workers server's JS patterns agree).
+    private const HEX32 = '/^[0-9a-f]{32}$/D';
+    private const HEX64 = '/^[0-9a-f]{64}$/D';
     private const B64U = '/^[A-Za-z0-9_-]+$/D';
+    /** A sealed device name (§7.3): the same limit as PUT /v1/devices/self, wherever a name is stored. */
+    private const B64U_NAME = '/^[A-Za-z0-9_-]{1,2000}$/D';
+    /** A move proof (gkp, pwp): b64url of 32 bytes. */
+    private const B64U_PROOF = '/^[A-Za-z0-9_-]{1,100}$/D';
 
     public static function b64u(string $bin): string
     {
@@ -453,7 +469,7 @@ final class App
         $did = $dev['id'];
         $dh = $this->str($dev, 'dh_pub', self::B64U);
         self::pem($dh);
-        $name = isset($dev['name']) ? $this->str($dev, 'name', self::B64U) : null;
+        $name = isset($dev['name']) ? $this->str($dev, 'name', self::B64U_NAME) : null;
         if ($this->one('SELECT id FROM sync_groups WHERE id = ?', [$gid]) !== null
             || $this->one('SELECT id FROM devices WHERE id = ?', [$did]) !== null) {
             throw new HttpError(409, 'exists');
@@ -498,6 +514,9 @@ final class App
             $this->q('INSERT INTO pairings (id, group_id, code_hash, approver_id, view_only, status, created, expires) VALUES (?, ?, ?, ?, ?, \'open\', ?, ?)',
                 [$id, $this->device['group_id'], $codeHash, $this->device['id'], $viewOnly, $this->now, $this->now + 600000]);
         } catch (\PDOException $e) {
+            if (!self::isDuplicate($e)) {
+                throw $e;
+            }
             throw new HttpError(409, 'code_in_use');
         }
         return ['pairing' => $id, 'expires' => $this->now + 600000];
@@ -708,6 +727,11 @@ final class App
         if ($target === null) {
             throw new HttpError(404, 'no_device');
         }
+        // A rotated row stays rotated: it approved its successor's key (a view-only device's new key is approved by
+        // its own old key, which the chain rule accepts only from a rotated row), and a revoked row stays revoked.
+        if (!in_array($target['status'], ['approved', 'pending'], true)) {
+            throw new HttpError(409, 'not_revocable', 'the device is ' . $target['status']);
+        }
         $this->db->beginTransaction();
         $this->q('UPDATE devices SET status = \'revoked\' WHERE id = ?', [$id]);
         $this->q('DELETE FROM tokens WHERE device_id = ?', [$id]);
@@ -726,8 +750,8 @@ final class App
             throw new HttpError(413, 'too_large');
         }
         $env = $this->json($body);
-        $h = $this->str($env, 'h', '/^\{.{2,4000}\}$/s');
-        $n = $this->str($env, 'n', '/^[A-Za-z0-9_-]{16}$/');
+        $h = $this->str($env, 'h', '/^\{.{2,4000}\}$/sD');
+        $n = $this->str($env, 'n', '/^[A-Za-z0-9_-]{16}$/D');
         $c = $this->str($env, 'c', self::B64U);
         $s = $this->str($env, 's', self::B64U);
         $hdr = $this->json($h);
@@ -735,7 +759,7 @@ final class App
         if (($hdr['v'] ?? null) !== 1) {
             throw new HttpError(400, 'bad_version');
         }
-        $kind = $this->str($hdr, 'kind', '/^[a-z]{1,16}$/');
+        $kind = $this->str($hdr, 'kind', '/^[a-z]{1,16}$/D');
         if (!in_array($kind, self::KINDS, true)) {
             throw new HttpError(400, 'bad_kind');
         }
@@ -790,6 +814,9 @@ final class App
                 [$dev['group_id'], $dev['id'], $seq, $kind, $pktId, $body, strlen($body), $this->now, $this->now + self::RETENTION_MS]);
         } catch (\PDOException $e) {
             $this->db->rollBack();
+            if (!self::isDuplicate($e)) {
+                throw $e;
+            }
             throw new HttpError(409, 'duplicate_packet');
         }
         $pid = (int) $this->db->lastInsertId();

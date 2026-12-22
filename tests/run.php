@@ -420,6 +420,19 @@ check(array_column($r['packets'], 'pid') === $pids && $r['more'] === false, 'fet
 check(call('POST', '/v1/packets/skip', ['kinds' => ['picture']], $b)[1]['skipped'] === 2, 'skip pictures');
 call('POST', '/v1/packets/ack', ['pids' => $pids], $b);
 
+// ---- review fixes (Dec 22, 2026)
+$pfx = getenv('MMCC_TEST_PREFIX') ?: '';
+// PHP-5: only a duplicate key is "code_in_use"; any other database error is the server's (500, logged)
+$db->exec("RENAME TABLE `{$pfx}pairings` TO `{$pfx}pairings_off`");
+$thrown = null;
+try {
+    call('POST', '/v1/pairing', ['code_hash' => hash('sha256', 'X' . random_int(1, 1 << 30))], $a);
+} catch (Throwable $e) {
+    $thrown = $e;
+}
+$db->exec("RENAME TABLE `{$pfx}pairings_off` TO `{$pfx}pairings`");
+check($thrown instanceof PDOException && !$db->inTransaction(), 'a database error in pairing start is not reported as code_in_use');
+
 // ---- migrations run once per stamp
 $mdir = sys_get_temp_dir() . '/mmcc-test-migrations-' . bin2hex(random_bytes(4));
 mkdir($mdir);

@@ -1,10 +1,10 @@
 // Deploys the Workers version of the MedManager Cloud Connect server to your Cloudflare account.
 // Run it through deploy.sh (macOS, Linux) or deploy.cmd (Windows), which check Node first:
-//   sh deploy.sh [--public-url https://your.domain] [--key-file <path>]
+//   sh deploy.sh [--public-url https://your.domain] [--key-file <path>] [--cron-key-file <path>]
 //
 // Steps: npm install; wrangler login (if needed); wrangler deploy; on the first install, make SERVER_KEY, CRON_KEY
 // and MOVE_KEY and pipe each straight into `wrangler secret put` (never printed), and save one copy of SERVER_KEY
-// to a file you choose; set PUBLIC_URL (as a secret, so later plain `wrangler deploy` runs and Workers Builds keep
+// and CRON_KEY to a file you choose; set PUBLIC_URL (as a secret, so later plain `wrangler deploy` runs and Workers Builds keep
 // it); then run tests/api/smoke.mjs against the address. Running it again redeploys and keeps existing secrets.
 import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -103,6 +103,11 @@ try {
 } catch {
   fail(`could not list the Worker's secrets:\n${list.out}`);
 }
+// CRON_KEY is the operator key for POST /v1/admin/purge (the way to empty a group's mailbox) and /v1/cron, sent in
+// the X-Cron-Key header. A new one goes into the same copy file as SERVER_KEY (or its own file when SERVER_KEY
+// exists already), since wrangler can't show a secret again.
+const cronKey = have.includes('CRON_KEY') ? null : randomBytes(32).toString('base64url');
+const cronLines = (k) => `CRON_KEY (for POST /v1/admin/purge and /v1/cron, header X-Cron-Key):\n${k}\n`;
 if (!have.includes('SERVER_KEY')) {
   console.log('First install: making SERVER_KEY, CRON_KEY and MOVE_KEY.');
   console.log('SERVER_KEY encrypts stored recovery backups. Without it they can\'t be opened, so one copy goes into a file now.');
@@ -112,13 +117,21 @@ if (!have.includes('SERVER_KEY')) {
   if (existsSync(keyFile)) fail(`${keyFile} exists already; choose another file (nothing was changed).`);
   const serverKey = randomBytes(32).toString('base64url');
   writeFileSync(keyFile, `MedManager Cloud Connect server (Cloudflare Worker) SERVER_KEY, made ${new Date().toISOString()}.\n`
-    + `Keep this file somewhere safe (a password manager), then delete it from this computer.\n${serverKey}\n`, { mode: 0o600, flag: 'wx' });
-  console.log(`  copy saved to ${keyFile}`);
+    + `Keep this file somewhere safe (a password manager), then delete it from this computer.\n${serverKey}\n`
+    + (cronKey !== null ? cronLines(cronKey) : ''), { mode: 0o600, flag: 'wx' });
+  console.log(`  copy saved to ${keyFile}${cronKey !== null ? ' (with CRON_KEY)' : ''}`);
   await putSecret('SERVER_KEY', serverKey);
 } else {
   console.log('  SERVER_KEY exists: kept (it is never replaced).');
+  if (cronKey !== null) {
+    const def = resolve(process.env.HOME || process.env.USERPROFILE || here, 'medmanager-cloud-CRON_KEY.txt');
+    const cronFile = resolve(opt('--cron-key-file') || await ask(`Save the copy of the new CRON_KEY to [${def}]: `, def));
+    if (existsSync(cronFile)) fail(`${cronFile} exists already; choose another file (nothing was changed).`);
+    writeFileSync(cronFile, `MedManager Cloud Connect server (Cloudflare Worker), made ${new Date().toISOString()}.\n${cronLines(cronKey)}`, { mode: 0o600, flag: 'wx' });
+    console.log(`  CRON_KEY copy saved to ${cronFile}`);
+  }
 }
-if (!have.includes('CRON_KEY')) await putSecret('CRON_KEY', randomBytes(32).toString('base64url'));
+if (cronKey !== null) await putSecret('CRON_KEY', cronKey);
 if (!have.includes('MOVE_KEY')) {
   const der = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'der' });
   await putSecret('MOVE_KEY', Buffer.from(der).toString('base64url'));

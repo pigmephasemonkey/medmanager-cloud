@@ -51,6 +51,7 @@ check(sec.PUBLIC_URL === 'https://medmanager-cloud.tester.workers.dev', 'PUBLIC_
 check(Buffer.from(sec.MOVE_KEY, 'base64url').length > 60, 'MOVE_KEY is a PKCS#8 key');
 for (const k of ['SERVER_KEY', 'CRON_KEY', 'MOVE_KEY']) check(!out1.includes(sec[k]), `${k} never printed`);
 check(readFileSync(keyFile, 'utf8').includes(sec.SERVER_KEY) && (statSync(keyFile).mode & 0o777) === 0o600, 'SERVER_KEY copy saved, mode 0600');
+check(readFileSync(keyFile, 'utf8').includes(sec.CRON_KEY), 'CRON_KEY copy saved with it (WRK-20)');
 check(readFileSync(join(tmp, 'smoke.log'), 'utf8').trim() === 'https://medmanager-cloud.tester.workers.dev', 'smoke check ran against the address');
 
 rmSync(keyFile);

@@ -8,7 +8,10 @@
     1. Refuses a dirty working tree. Version: the VERSION file (commit the bump first); -Version must match it.
        Releases are numbered by date like the MedManager app: yyyy.Mdd.N, N counting from 1 within the day with no
        leading zeros (2026.1220.1, then 2026.1220.2; 2027.105.1 on 5 January). Says so when the date isn't today
-       on this PC (local time), and refuses a number that isn't above every earlier release tag.
+       on this PC (local time), and refuses a number that isn't above every earlier release tag. workers/VERSION (the
+       copy the Workers server bundles) must match VERSION. Unless -NoUpload: HEAD must be on origin/main, and the
+       GitHub workflow "Tests" (job "tests", .github/workflows/tests.yml) must have passed on it (-SkipCiCheck skips
+       that check, for when GitHub can't run it; run the tests yourself then: README, Test).
     2. Runs the PHP checks if php is on PATH (syntax of every PHP file, tests/migrations.php, and tests/run.php when
        MMCC_TEST_DSN is set); says so when php is missing.
     3. Builds both zips from git HEAD (not the working tree, so line-ending settings don't matter), reproducibly:
@@ -41,6 +44,8 @@ param(
     [string]$GitHubToken,
     [string]$Repo = 'pigmephasemonkey/medmanager-cloud',
     [string]$KeyAlias = 'medmanager',
+    # Publish without the GitHub test results (the workflow didn't run, GitHub is down): run the tests yourself first.
+    [switch]$SkipCiCheck,
     # Tests only, together with -NoUpload: verify against this PEM public key instead of the embedded one.
     [string]$TestPublicKeyPem
 )
@@ -73,6 +78,12 @@ if ($dirty) { Fail "the working tree has changes; commit or stash them first:`n$
 $fileVersion = (Invoke-Git show HEAD:VERSION | Out-String).Trim()
 if (-not $Version) { $Version = $fileVersion }
 if ($Version -ne $fileVersion) { Fail "-Version $Version does not match VERSION ($fileVersion) in HEAD. Change VERSION, commit, then run again." }
+# The Workers server bundles workers/VERSION (a copy of only workers/, as the Deploy to Cloudflare button makes, has no
+# ../VERSION), so it must say the same.
+$workersVersion = (& $gitExe show HEAD:workers/VERSION 2>$null | Out-String).Trim()
+if ($workersVersion -ne $fileVersion) {
+    Fail "workers/VERSION ('$workersVersion') does not match VERSION ($fileVersion) in HEAD. Copy VERSION to workers/VERSION, commit, then run again."
+}
 # Date numbering, as src/Release.php isDateVersion(): yyyy.Mdd.N with no leading zeros.
 if ($Version -notmatch '^(20\d\d)\.([1-9]|1[0-2])(\d\d)\.([1-9]\d{0,3})$') {
     Fail "VERSION '$Version' is not a date release yyyy.Mdd.N with no leading zeros (for example 2026.1220.1, or 2027.105.1 for 5 January)."
@@ -97,6 +108,31 @@ if (-not $NoUpload) {
     Invoke-Git fetch --quiet --tags origin | Out-Null
     $onRemote = & $gitExe branch -r --contains $commit
     if (-not $onRemote) { Fail "commit $commit is not on GitHub yet: push it first." }
+    $onMain = & $gitExe branch -r --contains $commit --list 'origin/main'
+    if (-not $onMain) { Fail "commit $commit is not on origin/main. Releases are made from main: merge it there first." }
+    if (-not $SkipCiCheck) {
+        Step 'Checking the test results on GitHub (workflow Tests, job tests)'
+        $ciUrl = "https://api.github.com/repos/$Repo/commits/$commit/check-runs?check_name=tests&per_page=50"
+        $ciHeaders = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'Publish-CloudRelease' }
+        $runs = $null
+        foreach ($auth in @($true, $false)) { # the repository is public: without the token too, if the token can't read checks
+            $h = $ciHeaders.Clone()
+            if ($auth) { $h.Authorization = "Bearer $GitHubToken" }
+            try { $runs = Invoke-RestMethod -Uri $ciUrl -Headers $h; break } catch { $runs = $null }
+        }
+        if ($null -eq $runs) {
+            Fail "could not read the test results for $commit from GitHub. Run again later, or run the tests yourself (README, Test) and pass -SkipCiCheck."
+        }
+        $all = @($runs.check_runs)
+        if ($all.Count -eq 0) {
+            Fail "GitHub has no test run (workflow Tests) for $commit yet. Wait for it to finish (Actions tab), then run again; or run the tests yourself and pass -SkipCiCheck."
+        }
+        if (-not @($all | Where-Object { $_.status -eq 'completed' -and $_.conclusion -eq 'success' })) {
+            $states = ($all | ForEach-Object { "$($_.status)/$($_.conclusion)" }) -join ', '
+            Fail "the tests for $commit have not passed on GitHub ($states). Fix them first, or wait if they are still running."
+        }
+        Write-Host 'Tests passed on GitHub.'
+    }
     $existing = & $gitExe tag --list $tag
     if ($existing) { Fail "tag $tag exists already. Bump VERSION for a new release." }
     # Updaters install only a higher number, so a new release must be above every earlier one (1.0.0 included).

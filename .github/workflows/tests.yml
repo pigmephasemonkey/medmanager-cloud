@@ -1,0 +1,64 @@
+# Runs every server test suite on main and on pull requests. tools/Publish-CloudRelease.ps1 refuses to publish a commit
+# whose "tests" job here hasn't passed (README, Releases).
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: mmcc_test
+          MARIADB_USER: mmcc
+          MARIADB_PASSWORD: testpw
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      MMCC_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=mmcc_test;charset=utf8mb4
+      MMCC_TEST_DSN2: mysql:host=127.0.0.1;port=3306;dbname=mmcc_test2;charset=utf8mb4
+      MMCC_TEST_USER: mmcc
+      MMCC_TEST_PASS: testpw
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo_mysql, openssl, curl, zip, zlib
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Second test database (move tests)
+        run: mysql -h 127.0.0.1 -P 3306 -uroot -proot -e "CREATE DATABASE IF NOT EXISTS mmcc_test2; GRANT ALL ON mmcc_test2.* TO 'mmcc'@'%';"
+      - name: PHP syntax
+        run: git ls-files '*.php' | xargs -n 1 php -l > /dev/null
+      - name: Migrations only add
+        run: php tests/migrations.php
+      - name: PHP server tests
+        run: php tests/run.php && MMCC_TEST_PREFIX=wp_mmcc_ php tests/run.php
+      - name: Releases, updater, installer, WordPress plugin
+        run: php tests/release/run.php
+      - name: Server list, deploy script, version copy
+        run: node tests/servers.mjs && node tests/api/deploy-script.mjs && node tests/version.mjs
+      - name: Workers typecheck
+        working-directory: workers
+        run: npm ci --no-audit --no-fund && npx tsc --noEmit
+      - name: API suite on PHP
+        run: sh tests/api/run-php.sh
+      - name: API suite on Workers
+        run: sh tests/api/run-workers.sh
+      - name: Moves between servers
+        run: sh tests/api/run-move.sh

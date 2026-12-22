@@ -13,8 +13,10 @@
   "r2_buckets": [{ "binding": "PACKETS", "bucket_name": "medmanager-cloud-packets" }],
   // Hourly cleanup: expired tokens, pairings, and packets past 60 days (PHP: bin/cron.php).
   "triggers": { "crons": ["17 * * * *"] },
-  // The repository's VERSION file (the server release, e.g. 2026.1220.1) is bundled as text: GET /v1/server reports
-  // it as "release", like the PHP server.
+  // workers/VERSION (the server release, e.g. 2026.1220.1) is bundled as text: GET /v1/server reports it as "release",
+  // like the PHP server. The build step copies the repository's ../VERSION over it when the whole repository is there;
+  // a copy of only this folder (the Deploy to Cloudflare button) uses the committed workers/VERSION.
+  "build": { "command": "node sync-version.mjs" },
   "rules": [{ "type": "Text", "globs": ["**/VERSION"] }]
   // Secrets, set with `npx wrangler secret put <NAME>` (never in this file):
   //   SERVER_KEY  32 random bytes, base64url: the at-rest key for recovery backups

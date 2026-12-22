@@ -6,10 +6,10 @@ import {
   b64u, byteLength, Check, field, hashEquals, HttpError, ipKey, isArr, phpEmpty, phpInt, phpJson, randomBytes, randomHex,
   sha256Hex, unb64u, utf8, values,
 } from './util';
-import RELEASE_FILE from '../../VERSION';
+import RELEASE_FILE from '../VERSION'; // workers/VERSION: a copy of ../VERSION (sync-version.mjs), so workers/ builds alone
 
 export const VERSION = '1.0.0';
-/** The server release from the repository's VERSION file (yyyy.Mdd.N), bundled as text by the wrangler.jsonc rule. */
+/** The server release (yyyy.Mdd.N) from workers/VERSION, bundled as text by the wrangler.jsonc rule. */
 export const RELEASE = RELEASE_FILE.trim();
 const DAY = 86400000;
 const RETENTION_MS = 60 * DAY;

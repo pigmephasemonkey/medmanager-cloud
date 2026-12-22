@@ -436,6 +436,22 @@ try {
 $db->exec("RENAME TABLE `{$pfx}pairings_off` TO `{$pfx}pairings`");
 check($thrown instanceof PDOException && !$db->inTransaction(), 'a database error in pairing start is not reported as code_in_use');
 
+// PHP-2: at most 8 MB of envelopes per fetch answer (always at least one), the rest with "more"
+$bigPids = [];
+for ($i = 0; $i < 3; $i++) {
+    $seq = ($seqs[$a->id] = ($seqs[$a->id] ?? 0) + 1);
+    $h = json_encode(['v' => 1, 'kind' => 'snapshot', 'group' => $group, 'epoch' => 2, 'sender' => $a->id, 'seq' => $seq,
+        'id' => bin2hex(random_bytes(16)), 'to' => [$b->id], 'created' => $now]);
+    $n = App::b64u(random_bytes(12));
+    $c = App::b64u(random_bytes(3 * 1024 * 1024));
+    [$st, $r] = call('POST', '/v1/packets', json_encode(['h' => $h, 'n' => $n, 'c' => $c, 's' => $a->sig("mmcc v1 packet\n$h\n$n\n$c")]), $a);
+    check($st === 200, 'upload a 4 MB snapshot part ' . json_encode($r));
+    $bigPids[] = $r['pid'] ?? null;
+}
+[$st, $r] = call('GET', '/v1/packets?kinds=snapshot&limit=100', null, $b);
+check($st === 200 && array_column($r['packets'], 'pid') === [$bigPids[0]] && $r['more'] === true, 'one 4 MB envelope per answer when two pass 8 MB');
+call('POST', '/v1/packets/ack', ['pids' => $bigPids], $b);
+
 // G12 / WRK-2: a challenge for an unknown device writes no rate-limit row
 $unknown = bin2hex(random_bytes(16));
 check(call('POST', '/v1/auth/challenge', ['device' => $unknown])[0] === 403, 'challenge for an unknown device');

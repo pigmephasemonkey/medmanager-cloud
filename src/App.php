@@ -28,6 +28,8 @@ final class App
     private const RETENTION_MS = 60 * self::DAY;
     private const MAX_PACKET_BYTES = 5 * 1024 * 1024;
     private const GROUP_QUOTA_BYTES = 500 * 1024 * 1024;
+    /** GET /v1/packets puts at most this many bytes of envelopes in one answer (and at least one envelope). */
+    private const FETCH_MAX_BYTES = 8 * 1024 * 1024;
     private const KINDS = ['changes', 'snapshot', 'thumb', 'picture', 'rekey', 'request'];
     // a request for missing pictures or records (§3.4): small, and the one kind a view-only device may send
     private const MAX_REQUEST_BYTES = 64 * 1024;
@@ -945,14 +947,34 @@ final class App
         // Same order as p.pid (the join makes them equal), but named on the side whose index
         // deliveries(device_id, acked, pid) gives that order, so LIMIT can stop early (as on the Worker, where SQLite
         // otherwise sorts every waiting delivery of the device first).
-        $rows = $this->q("SELECT p.pid, p.env FROM deliveries d JOIN packets p ON p.pid = d.pid
+        $rows = $this->q("SELECT p.pid, p.size FROM deliveries d JOIN packets p ON p.pid = d.pid
                           WHERE d.device_id = ? AND d.acked IS NULL AND p.kind IN ($in)
                           ORDER BY d.pid LIMIT " . ($limit + 1), array_merge([$this->device['id']], $kinds))->fetchAll(PDO::FETCH_ASSOC);
         $more = count($rows) > $limit;
-        $rows = array_slice($rows, 0, $limit);
+        // At most FETCH_MAX_BYTES of envelopes per answer (always at least one): the answer takes about three times its
+        // size in PHP memory, and a 28 MB answer (20 snapshot parts) died at a host's 128 MB memory_limit on every try.
+        $pids = [];
+        $bytes = 0;
+        foreach (array_slice($rows, 0, $limit) as $r) {
+            if ($pids !== [] && $bytes + (int) $r['size'] > self::FETCH_MAX_BYTES) {
+                $more = true;
+                break;
+            }
+            $pids[] = (int) $r['pid'];
+            $bytes += (int) $r['size'];
+        }
+        $envs = [];
+        if ($pids !== []) {
+            $inq = implode(',', array_fill(0, count($pids), '?'));
+            foreach ($this->q("SELECT pid, env FROM packets WHERE pid IN ($inq)", $pids)->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $envs[(int) $r['pid']] = $r['env'];
+            }
+        }
         $out = [];
-        foreach ($rows as $r) {
-            $out[] = ['pid' => (int) $r['pid'], 'env' => json_decode($r['env'], true)];
+        foreach ($pids as $pid) {
+            if (isset($envs[$pid])) { // deleted since the list was read: it went first
+                $out[] = ['pid' => $pid, 'env' => json_decode($envs[$pid], true)];
+            }
         }
         return ['packets' => $out, 'more' => $more, 'resync' => (int) $this->device['needs_resync'] === 1];
     }

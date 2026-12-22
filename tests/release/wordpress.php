@@ -89,7 +89,8 @@ class WP_Error { public function __construct(public $code = '', public $msg = ''
 $_SERVER['DOCUMENT_ROOT'] = $siteRoot;
 require "$plugin/medmanager-cloud.php";
 
-// ---- activation
+// ---- activation, with a umask like Plesk's (027), which made the folder 0750 and the web server answer 403
+$oldUmask = umask(027);
 MMCC_WP::activate();
 $cfgPath = MMCC_WP::config_path();
 check($cfgPath === "$tmp/medmanager-cloud-wp-" . substr(hash('sha256', ABSPATH . 'salt'), 0, 12) . '.php' && get_option('mmcc_config_outside') === 1,
@@ -100,6 +101,15 @@ check($c['dsn'] === 'mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4' && $
 check(strlen($c['server_key']) === 43 && strlen($c['cron_key']) === 43 && strlen($c['move_key']) > 100, 'keys made');
 check($c['public_url'] === 'https://example.test/mmcloud', 'public_url');
 check(is_file("$siteRoot/mmcloud/index.php") && is_file("$siteRoot/mmcloud/.htaccess"), 'folder files written');
+$modes = fn () => [fileperms("$siteRoot/mmcloud") & 0777, fileperms("$siteRoot/mmcloud/index.php") & 0777, fileperms("$siteRoot/mmcloud/.htaccess") & 0777];
+clearstatcache();
+check($modes() === [0755, 0644, 0644], 'folder 0755 and files 0644 despite umask 027: ' . implode(' ', array_map('decoct', $modes())));
+chmod("$siteRoot/mmcloud", 0750);
+chmod("$siteRoot/mmcloud/index.php", 0640);
+check(MMCC_WP::ensure_folder() === true, 'ensure_folder on a 0750 folder succeeds');
+clearstatcache();
+check($modes() === [0755, 0644, 0644], 'ensure_folder repairs a 0750 folder (admin page load, update)');
+umask($oldUmask);
 $ht = file_get_contents("$siteRoot/mmcloud/.htaccess");
 foreach (['RewriteEngine On', 'RewriteBase /mmcloud/', 'RewriteRule ^index\.php$ - [L]', 'RewriteRule ^v1/ index.php [L]', 'RewriteRule .* - [R=404,L]', 'HTTP_AUTHORIZATION'] as $line) {
     check(str_contains($ht, $line), ".htaccess has: $line");

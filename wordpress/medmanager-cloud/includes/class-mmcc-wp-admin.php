@@ -152,6 +152,9 @@ final class MMCC_WP_Admin
         if ($code === 200 && is_array($j) && isset($j['version'])) {
             return array(true, sprintf('The server answers (release %s, moving groups %s).', $j['release'] ?? '?', !empty($j['move']) ? 'possible' : 'not set up'));
         }
+        if ($code === 403) {
+            return array(false, "$url answered HTTP 403 Forbidden. Either the web server can't read the server folder (it should be 755, with index.php and .htaccess 644; the plugin sets this on every admin page load, so check the folder's owner if it stays), or the host's bot protection blocks it (exclude the folder there).");
+        }
         if (stripos($body, '<html') !== false || stripos(wp_remote_retrieve_header($res, 'content-type'), 'text/html') !== false) {
             return array(false, "WordPress (or the host) answered $url with a web page, not the server. The folder's .htaccess is not in effect: on nginx or managed WordPress hosting the host needs a rule for this folder (see below).");
         }

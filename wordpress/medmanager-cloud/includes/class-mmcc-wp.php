@@ -260,6 +260,32 @@ final class MMCC_WP
                 return new WP_Error('mmcc_folder', sprintf('Could not write %s.', "$dir/$name"));
             }
         }
+        return self::fix_modes($dir);
+    }
+
+    /**
+     * Sets the server folder to 0755 and its files to 0644, as WordPress does for its own files. PHP makes them with
+     * the PHP user's umask and group, and on hosts such as Plesk (umask 027, group psacln) that gives 0750/0640, which
+     * the web server (group psaserv) can't enter: every request to the folder is answered 403 Forbidden.
+     * @return true|WP_Error
+     */
+    public static function fix_modes($dir)
+    {
+        $want = array($dir => 0755, "$dir/index.php" => 0644, "$dir/.htaccess" => 0644);
+        foreach ($want as $path => $mode) {
+            clearstatcache(true, $path);
+            $have = @fileperms($path);
+            if ($have !== false && ($have & 0777) !== $mode) {
+                @chmod($path, $mode);
+                clearstatcache(true, $path);
+                $have = @fileperms($path);
+            }
+            // Only fail when the web server still can't read it: a host may keep stricter modes that work for it.
+            $need = $path === $dir ? 0005 : 0004;
+            if ($have === false || ($have & $need) !== $need) {
+                return new WP_Error('mmcc_folder', sprintf('Could not set %s to %o, so the web server may answer 403 Forbidden for the server folder. Set the folder to 755 and its files to 644 in the hosting panel.', $path, $mode));
+            }
+        }
         return true;
     }
 

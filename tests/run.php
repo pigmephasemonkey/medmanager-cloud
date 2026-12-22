@@ -482,6 +482,23 @@ $measured = json_decode((string) file_get_contents($usage), true);
 check($st === 200 && $measured['bytes'] < 10 ** 12 && $measured['at'] === $now + 2000, 'near the limit the total is measured again ' . json_encode($measured));
 unlink($usage);
 
+// PHP-18: state files (migration stamp, storage total) next to the config, not in a shared temp folder
+$cfgDir = sys_get_temp_dir() . '/mmcc-test-cfg-' . bin2hex(random_bytes(4));
+mkdir($cfgDir);
+putenv("MMCC_CONFIG=$cfgDir/config.php");
+require_once dirname(__DIR__) . '/src/bootstrap.php';
+check(MmCloud\stateDir() === $cfgDir && str_starts_with(MmCloud\migrationStamp(['dsn' => 'x']), "$cfgDir/.mmcc-migrated-"), 'stamp next to the config: ' . MmCloud\migrationStamp(['dsn' => 'x']));
+chmod($cfgDir, 0555);
+if (posix_geteuid() !== 0) { // root writes anywhere
+    check(MmCloud\stateDir() === rtrim(sys_get_temp_dir(), '/'), 'an unwritable config folder: the temp folder');
+}
+chmod($cfgDir, 0755);
+rmdir($cfgDir);
+putenv('MMCC_CONFIG');
+check(MmCloud\ipInList('10.1.2.3', ['10.0.0.0/8']) && MmCloud\ipInList('2001:db8::5', ['2001:db8::/32']) && !MmCloud\ipInList('11.0.0.1', ['10.0.0.0/8'])
+    && MmCloud\ipInList('192.168.1.7', ['192.168.1.7']) && !MmCloud\ipInList('10.0.0.1', ['::/0']) && MmCloud\ipInList('10.255.0.1', ['10.0.0.0/9']) === false,
+    'trusted_proxies ranges (PHP-8)');
+
 // ---- migrations run once per stamp
 $mdir = sys_get_temp_dir() . '/mmcc-test-migrations-' . bin2hex(random_bytes(4));
 mkdir($mdir);

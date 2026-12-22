@@ -896,11 +896,16 @@ final class App
         } else {
             throw new HttpError(400, 'bad_field', 'to');
         }
-        $used = (int) ($this->one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', [$dev['group_id']])['s'] ?? 0);
-        if ($used + strlen($body) > self::GROUP_QUOTA_BYTES) {
-            throw new HttpError(507, 'quota');
+        // The group's own sum is needed only when the whole server holds nearly a group quota: a group holds at most what
+        // the server does, and the server's total is kept for a minute (serverBytes()), so most uploads sum nothing.
+        $total = $this->serverBytes(strlen($body));
+        if ($total + strlen($body) > 0.9 * self::GROUP_QUOTA_BYTES) {
+            $used = (int) ($this->one('SELECT COALESCE(SUM(size), 0) AS s FROM packets WHERE group_id = ?', [$dev['group_id']])['s'] ?? 0);
+            if ($used + strlen($body) > self::GROUP_QUOTA_BYTES) {
+                throw new HttpError(507, 'quota');
+            }
         }
-        if ($recipients !== [] && $this->serverBytes(strlen($body)) + strlen($body) > $this->maxTotalBytes()) {
+        if ($recipients !== [] && $total + strlen($body) > $this->maxTotalBytes()) {
             throw new HttpError(507, 'server_full', 'this server is full');
         }
         if ($recipients === []) {

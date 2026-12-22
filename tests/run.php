@@ -179,6 +179,7 @@ pair($a, $v, true, $group);
 check($st === 200 && count($r['devices']) === 3, 'devices list');
 $byId = array_column($r['devices'], 'needs_resync', 'id');
 check($byId[$b->id] === true && $byId[$a->id] === false, 'new devices wait for a snapshot');
+check(call('GET', '/v1/server')[1]['device_kind'] === true, 'server info says devices can report their kind');
 check(call('POST', '/v1/pairing', ['code_hash' => hash('sha256', 'x')], $v)[0] === 403, 'view-only cannot start pairing');
 
 // join rate limit: 5 failures per IP / 10 min
@@ -366,6 +367,27 @@ check(call('GET', '/v1/devices', null, $a, '10.0.0.1', $now + 2000000)[1]['rev']
 call('PUT', '/v1/devices/self', ['name' => 'cmV2'], $b);
 $rev2 = call('GET', '/v1/devices', null, $a)[1]['rev'];
 check($rev2 !== $rev && call('GET', '/v1/packets?peek=1', null, $a)[1]['devices_rev'] === $rev2, 'rename changes rev');
+
+// ---- device kind (PUT /v1/devices/self/kind): any approved device, view-only too
+$v = new Dev(); // the first view-only device was revoked above
+pair($a, $v, true, $group);
+$revK = call('GET', '/v1/devices', null, $a)[1]['rev'];
+$kinds = fn(): array => array_column(call('GET', '/v1/devices', null, $a)[1]['devices'], null, 'id');
+check($kinds()[$v->id]['kind'] === null && $kinds()[$v->id]['holds_all'] === null, 'no kind reported yet');
+check(call('PUT', '/v1/devices/self/kind', ['kind' => 'ereader', 'holds_all' => false], $v) === [200, ['ok' => true]], 'view-only reports its kind');
+check(call('PUT', '/v1/devices/self/kind', ['kind' => 'desktop', 'holds_all' => true], $b)[0] === 200, 'writer reports its kind');
+$k = $kinds();
+check($k[$v->id]['kind'] === 'ereader' && $k[$v->id]['holds_all'] === false && $k[$b->id]['kind'] === 'desktop'
+    && $k[$b->id]['holds_all'] === true && $k[$a->id]['kind'] === null, 'kinds listed ' . json_encode($k[$v->id]));
+$rev3 = call('GET', '/v1/devices', null, $a)[1]['rev'];
+check($rev3 !== $revK, 'kind changes rev');
+foreach ([['kind' => 'tablet', 'holds_all' => true], ['holds_all' => true], ['kind' => 'desktop'], ['kind' => 'desktop', 'holds_all' => 1],
+          ['kind' => 'desktop', 'holds_all' => 'true'], ['kind' => null, 'holds_all' => true]] as $bad) {
+    [$st, $e] = call('PUT', '/v1/devices/self/kind', $bad, $b);
+    check($st === 400 && $e['error'] === 'bad_field', 'bad kind body ' . json_encode($bad) . ' ' . json_encode($e));
+}
+check(call('GET', '/v1/devices', null, $a)[1]['rev'] === $rev3, 'refused kind changes nothing');
+check(call('PUT', '/v1/devices/self/kind', ['kind' => 'desktop', 'holds_all' => true])[0] === 401, 'kind needs a token');
 
 // ---- fetch order: oldest first across kinds, limit stops early
 $pids = [];

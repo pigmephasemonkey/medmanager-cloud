@@ -136,6 +136,14 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
         PRIMARY KEY (device_id, order_hash))`,
     ],
   },
+  {
+    // What each device reports it is (PUT /v1/devices/self/kind). Same as ../../migrations/004_device_kind.sql.
+    name: '004_device_kind',
+    statements: [
+      `ALTER TABLE devices ADD COLUMN kind TEXT NULL`,
+      `ALTER TABLE devices ADD COLUMN holds_all INTEGER NULL`,
+    ],
+  },
 ];
 
 let migrated = false;

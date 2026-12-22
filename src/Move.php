@@ -62,7 +62,8 @@ trait Move
     private function serverInfo(): array
     {
         $k = $this->moveKey();
-        $out = ['version' => self::VERSION, 'url' => $this->publicUrl(), 'sign_pub' => $k[1] ?? null, 'move' => $k !== null];
+        $out = ['version' => self::VERSION, 'url' => $this->publicUrl(), 'sign_pub' => $k[1] ?? null, 'move' => $k !== null,
+            'device_kind' => true]; // PUT /v1/devices/self/kind and "kind"/"holds_all" in GET /v1/devices
         // Optional, informational: the server release (the VERSION file), which bin/update.php checks after a switch.
         $rel = trim((string) @file_get_contents(dirname(__DIR__) . '/VERSION'));
         if (preg_match('/^\d{1,6}\.\d{1,6}\.\d{1,6}$/D', $rel) === 1) {

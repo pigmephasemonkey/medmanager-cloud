@@ -7,6 +7,9 @@
   "name": "medmanager-cloud",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // global_fetch_strictly_public: the self-update check (src/update.ts) calls this Worker's own PUBLIC_URL, which a
+  // Worker can only reach through Cloudflare's public front door.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "observability": { "enabled": true },
   "d1_databases": [{ "binding": "DB", "database_name": "medmanager-cloud" }],

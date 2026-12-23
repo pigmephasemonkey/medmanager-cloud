@@ -16,7 +16,8 @@
        MMCC_TEST_DSN is set); says so when php is missing.
     3. Builds both zips from git HEAD (not the working tree, so line-ending settings don't matter), reproducibly:
        sorted entries, the commit time as every entry's time, fixed file modes. Contents: tools/release-manifest.json.
-    4. Copies mminstall.cpanel.php as a fourth asset, and writes latest.json (version, published, min_php, commit,
+    4. Copies mminstall.cpanel.php as a fourth asset, builds the Worker bundle (workers/build-bundle.mjs, needs
+       Node.js 22.19+) as a fifth, and writes latest.json (version, published, min_php, commit,
        and per asset: kind, name, size, sha256).
     5. Signs the exact bytes of latest.json with RSA-SHA256 (PKCS#1 v1.5) using the key under alias "medmanager"
        in the PKCS12 keystore at env MEDMANAGER_KEYSTORE (password: env MEDMANAGER_KEYSTORE_PASS), and writes the
@@ -252,6 +253,31 @@ $assets += [ordered]@{ kind = 'installer'; name = $instName; size = [long]$headF
     sha256 = (Get-FileHash -Algorithm SHA256 $instPath).Hash.ToLowerInvariant() }
 Write-Host ("{0}  {1} bytes, sha256 {2}" -f $instName, $headFiles[$instName].Length, $assets[-1].sha256)
 
+# The Workers server's bundle (workers/build-bundle.mjs: wrangler --dry-run --minify, as one JSON file), which a Worker
+# with the self-updater (workers/src/update.ts) deploys after checking its SHA-256 against the signed latest.json.
+# Built from the clean tree (= HEAD) with the locked dependencies (npm ci).
+Step 'Building the Worker bundle'
+$nodeExe = (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+if (-not $nodeExe) { Fail 'node is not on PATH: the Worker bundle needs Node.js 22.19 or later (https://nodejs.org)' }
+$nodeVer = (& $nodeExe -p 'process.versions.node').Trim()
+if ([version]$nodeVer -lt [version]'22.19.0') { Fail "Node.js $nodeVer is too old for wrangler: install 22.19 or later" }
+$npmExe = (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+if (-not $npmExe) { Fail 'npm is not on PATH' }
+Push-Location (Join-Path $root 'workers')
+try {
+    & $npmExe ci --no-audit --no-fund --loglevel=error | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail 'npm ci in workers/ failed' }
+    $workerName = "medmanager-cloud-worker-$Version.json"
+    $workerPath = Join-Path $outDir $workerName
+    & $nodeExe build-bundle.mjs $workerPath | Out-Host
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $workerPath)) { Fail 'building the Worker bundle failed' }
+} finally { Pop-Location }
+$dirtyAfter = & $gitExe status --porcelain
+if ($dirtyAfter) { Fail "building the Worker bundle changed tracked files:`n$($dirtyAfter -join "`n")" }
+$assets += [ordered]@{ kind = 'worker'; name = $workerName; size = [long](Get-Item $workerPath).Length
+    sha256 = (Get-FileHash -Algorithm SHA256 $workerPath).Hash.ToLowerInvariant() }
+Write-Host ("{0}  {1} bytes, sha256 {2}" -f $workerName, $assets[-1].size, $assets[-1].sha256)
+
 # ---------------------------------------------------------------- 4. latest.json
 Step 'Writing latest.json'
 $latest = [ordered]@{
@@ -412,7 +438,7 @@ $uploadBase = $release.upload_url -replace '\{.*\}$', ''
 $uploads = @(
     @{ path = $jsonPath; type = 'application/json' },
     @{ path = $sigPath; type = 'text/plain' }
-) + ($assets | ForEach-Object { @{ path = (Join-Path $outDir $_.name); type = $(if ($_.name.EndsWith('.zip')) { 'application/zip' } else { 'text/plain' }) } })
+) + ($assets | ForEach-Object { @{ path = (Join-Path $outDir $_.name); type = $(if ($_.name.EndsWith('.zip')) { 'application/zip' } elseif ($_.name.EndsWith('.json')) { 'application/json' } else { 'text/plain' }) } })
 foreach ($u in $uploads) {
     $name = Split-Path -Leaf $u.path
     try {

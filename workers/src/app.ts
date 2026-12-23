@@ -154,6 +154,12 @@ export interface Env {
   MAX_GROUPS?: string;
   MAX_TOTAL_BYTES?: string;
   MMCC_TEST_MODE?: string;
+  /** Self-update (src/update.ts): Cloudflare API token for this Worker only, account id, Worker name, on/off, level. */
+  CF_DEPLOY_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_SCRIPT_NAME?: string;
+  AUTO_UPDATE?: string;
+  AUTO_UPDATE_LEVEL?: string;
 }
 
 type Row = Record<string, unknown>;

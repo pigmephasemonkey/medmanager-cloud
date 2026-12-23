@@ -1,6 +1,7 @@
 // Worker entry: HTTP glue (PHP src/bootstrap.php) and the hourly Cron Trigger (PHP bin/cron.php).
 import { App, Env, StreamedJson } from './app';
 import { migrate } from './schema';
+import { runUpdate, UpdateEnv } from './update';
 
 const MAX_BODY_BYTES = 6 * 1024 * 1024; // PHP reads at most 6 MB of the request body
 
@@ -108,6 +109,9 @@ export default {
     ctx.waitUntil((async () => {
       await migrate(env.DB);
       console.log('mmcc cleanup', JSON.stringify(await new App(env, Date.now()).cleanup()));
+      // Self-update from signed releases (src/update.ts); off without the CF_DEPLOY_TOKEN secret.
+      const u = await runUpdate(env as Env & UpdateEnv);
+      if (u.outcome !== 'off' && u.outcome !== 'current') (u.outcome === 'error' || u.outcome === 'rolled_back' ? console.error : console.log)('mmcc update', JSON.stringify(u));
     })());
   },
 } satisfies ExportedHandler<Env>;

@@ -181,7 +181,25 @@ As before: [Deploy the PHP version](#deploy-the-php-version) (Git Version Contro
   `php ~/medmanager-cloud/update.php --force` installs a newer release that the level holds back.
 - **WordPress:** Dashboard > Updates, like any plugin (see route 3); automatic plugin updates install only versions within
   the level chosen in the settings.
-- **Workers:** run `deploy.sh` again from an updated copy, or let Workers Builds deploy each push to your fork.
+- **Workers:** the hourly Cron Trigger updates the Worker itself once it has a deploy token (`workers/src/update.ts`).
+  It picks the newest server release from the same release feed, checks `latest.json` against the release key built
+  into the code (the same key as PHP), downloads the release's Worker bundle (`medmanager-cloud-worker-<version>.json`)
+  and checks its SHA-256 against the signed `latest.json`, uploads it as a new version of the Worker with the running
+  version's bindings and secrets, and deploys it. It then calls `GET /v1/server` on `PUBLIC_URL` until the new release
+  answers (up to 3 minutes); if it doesn't, it deploys the previous version again and skips that release for a day.
+  It only deploys when the active deployment is one version at 100%, and only a version that kept every binding.
+  Results show in the Worker's logs as `mmcc update ...`; state is the R2 object `update/state.json`. Setup:
+
+  1. Cloudflare dashboard > Manage Account > Account API Tokens > Create Token > Custom: scope **Specified Workers**,
+     select this Worker, role **Editor**. (A token that can only edit this Worker.)
+  2. `npx wrangler secret put CF_DEPLOY_TOKEN` (paste the token), and set the var `CF_ACCOUNT_ID` (the account id,
+     Workers & Pages overview) and, if the Worker isn't named `medmanager-cloud`, `CF_SCRIPT_NAME`. `PUBLIC_URL` must be
+     set (the check after the switch uses it).
+  3. Optional vars: `AUTO_UPDATE` = `0` turns it off; `AUTO_UPDATE_LEVEL` = `patch` takes only later builds of the
+     running release day (default `minor`: every newer release). Only date releases are taken.
+
+  To switch back by hand: dashboard > the Worker > Deployments > deploy an earlier version. Without the token, run
+  `deploy.sh` again from an updated copy, or let Workers Builds deploy each push to your fork (no signature check).
 - **Git deploys:** `git pull` (cPanel: Git Version Control > Update from Remote). `update.php` refuses to run in a Git
   checkout.
 
@@ -200,8 +218,10 @@ whose `GET /v1/server` lacks `"dh_sig":true` and `"move_pwp2":true`. So update t
 
 ## Releases
 
-A release has five assets: `medmanager-cloud-php-<version>.zip`, `medmanager-cloud-wordpress-<version>.zip`,
-`mminstall.cpanel.php`, `latest.json` (version, published date, `min_php`, commit, and per asset: name, size,
+A release has six assets: `medmanager-cloud-php-<version>.zip`, `medmanager-cloud-wordpress-<version>.zip`,
+`mminstall.cpanel.php`, `medmanager-cloud-worker-<version>.json` (the Workers bundle, built by
+`workers/build-bundle.mjs`: what `wrangler deploy --minify` would upload, reproducible from the locked dependencies),
+`latest.json` (version, published date, `min_php`, commit, and per asset: name, size,
 SHA-256) and `latest.json.sig` (base64 RSA-SHA256, PKCS#1 v1.5, over the exact bytes of `latest.json`). Only
 `latest.json` is signed; it carries the other files' SHA-256. The key is MedManager's release key (RSA 4096, alias
 `medmanager`, certificate SHA-256 `C30D1CFD14F27FA17F102F11B706BEED64C9F81A871630A18A9EB69E4FADD939`); its public key is

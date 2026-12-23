@@ -33,4 +33,8 @@
   // Without both MOVE_KEY and PUBLIC_URL, GET /v1/server says "move": false and /v1/move/* answers 501.
   // Optional vars, server-wide limits (PHP config max_groups, max_total_bytes): MAX_GROUPS (default "200") and
   // MAX_TOTAL_BYTES (default 5 GB, "5368709120"). Past either, new groups and moves in answer 507 server_full.
+  // Self-update from signed releases (src/update.ts, README Updates), off until CF_DEPLOY_TOKEN is set:
+  //   CF_DEPLOY_TOKEN (secret) an account API token scoped to this Worker, role Editor
+  //   CF_ACCOUNT_ID (var), CF_SCRIPT_NAME (var, default "medmanager-cloud"), AUTO_UPDATE ("0" = off),
+  //   AUTO_UPDATE_LEVEL ("minor" default, or "patch"). Needs PUBLIC_URL.
 }

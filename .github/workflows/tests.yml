@@ -57,6 +57,8 @@ jobs:
       - name: Workers typecheck
         working-directory: workers
         run: npm ci --no-audit --no-fund && npx tsc --noEmit
+      - name: Workers self-updater
+        run: node tests/api/worker-update.mjs
       - name: API suite on PHP
         run: sh tests/api/run-php.sh
       - name: API suite on Workers

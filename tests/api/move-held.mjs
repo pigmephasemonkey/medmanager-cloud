@@ -269,5 +269,24 @@ const sigsOf = (list) => Object.fromEntries(list.devices.map((d) => [d.id, d.dh_
   check(j(sigsOf(after)) === j(sigsOf(before)) && Object.values(sigsOf(after)).every((s) => typeof s === 'string'), 'reverted rows keep their dh_sig ' + j(sigsOf(after)));
 }
 
+// ---- an older app moves a group whose devices have dh_sig: its order has no dh_sig field and only pwp
+{
+  const g = await newGroup(OLD, new Dev());
+  const b = new Dev();
+  await pair(OLD, g, g.a, b);
+  const m = await makeOrder(g, g.a, { proofs: 'pwp', edit: (o) => o.devices.forEach((d) => delete d.dh_sig) });
+  check(m.order.devices.every((d) => !('dh_sig' in d)), 'older app\'s order: no dh_sig field');
+  const [, pin] = await call(NEW, 'POST', '/v1/move/prepare-in', m.w, null, now, freshIp());
+  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in of an older app\'s order');
+  const [ost] = await call(OLD, 'POST', '/v1/move/prepare-out', m.w, g.a);
+  check(ost === 200, 'prepare-out: no dh_sig field, so nothing to compare');
+  const [, cout] = await call(OLD, 'POST', '/v1/move/commit-out', { order: m.h, peer: pin.receipt }, g.a);
+  check((await call(NEW, 'POST', '/v1/move/activate-in', { order: m.h, peer: cout.receipt }))[0] === 200, 'activate-in (older app)');
+  check((await login(NEW, b))[0] === 200, 'b signs in on the new server');
+  const [, nl] = await call(NEW, 'GET', '/v1/devices', null, b);
+  check(nl.devices.every((d) => d.dh_sig === null), 'the new server has no dh_sig for them');
+  check((await call(NEW, 'PUT', '/v1/devices/self/dh-sig', { dh_sig: dhSig(b, g.group) }, b))[0] === 200, 'b sends its dh_sig again');
+}
+
 console.log(fails === 0 ? `OK: ${checks} held move checks, 0 failed (${OLD} -> ${NEW})` : `FAILED: ${fails} of ${checks} held move checks (${OLD} -> ${NEW})`);
 process.exit(fails === 0 ? 0 : 1);

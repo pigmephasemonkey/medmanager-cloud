@@ -41,8 +41,13 @@ check(str_contains(file_get_contents("$plugin/medmanager-cloud.php"), 'Version: 
 define('ABSPATH', "$siteRoot/");
 define('HOUR_IN_SECONDS', 3600);
 $dsn = getenv('MMCC_TEST_DSN') ?: 'mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4';
-define('DB_HOST', 'localhost');
-define('DB_NAME', 'mmcc_test');
+// DB_HOST and DB_NAME follow MMCC_TEST_DSN, so the suite also runs against a TCP-only database (GitHub's MariaDB service).
+preg_match('/host=([^;]+)/', $dsn, $dh);
+preg_match('/port=(\d+)/', $dsn, $dp);
+preg_match('/dbname=([^;]+)/', $dsn, $dn);
+define('DB_HOST', ($dh[1] ?? 'localhost') . (isset($dp[1]) ? ':' . $dp[1] : ''));
+define('DB_NAME', $dn[1] ?? 'mmcc_test');
+$wpDsn = 'mysql:host=' . ($dh[1] ?? 'localhost') . (isset($dp[1]) ? ';port=' . $dp[1] : '') . ';dbname=' . DB_NAME . ';charset=utf8mb4';
 define('DB_USER', getenv('MMCC_TEST_USER') ?: 'mmcc');
 define('DB_PASSWORD', getenv('MMCC_TEST_PASS') ?: 'testpw');
 $GLOBALS['opts'] = [];
@@ -101,7 +106,7 @@ check($cfgPath === "$tmp/medmanager-cloud-wp-" . substr(hash('sha256', ABSPATH .
     'config outside the web root: ' . $cfgPath);
 check((fileperms($cfgPath) & 0777) === 0600, 'config mode 0600');
 $c = require $cfgPath;
-check($c['dsn'] === 'mysql:host=localhost;dbname=mmcc_test;charset=utf8mb4' && $c['user'] === DB_USER && $c['table_prefix'] === 'wp_mmcc_', 'WordPress database, prefix wp_mmcc_');
+check($c['dsn'] === $wpDsn && $c['user'] === DB_USER && $c['table_prefix'] === 'wp_mmcc_', 'WordPress database, prefix wp_mmcc_');
 check(strlen($c['server_key']) === 43 && strlen($c['cron_key']) === 43 && strlen($c['move_key']) > 100, 'keys made');
 check($c['public_url'] === 'https://example.test/mmcloud', 'public_url');
 check(is_file("$siteRoot/mmcloud/index.php") && is_file("$siteRoot/mmcloud/.htaccess"), 'folder files written');
@@ -143,7 +148,7 @@ check(is_array(get_option('mmcc_last_cleanup')['result'] ?? null), 'hourly clean
 
 // ---- wp-config database forms
 $GLOBALS['opts']['mmcc_db_mode'] = 'wordpress';
-check(str_starts_with(MMCC_WP::wordpress_db()['dsn'], 'mysql:host=localhost;dbname=mmcc_test'), 'DB_HOST localhost');
+check(MMCC_WP::wordpress_db()['dsn'] === $wpDsn, 'DB_HOST from wp-config');
 $GLOBALS['wpdb']->prefix = 'wp-weird-very-long-prefix_';
 check(MMCC_WP::wordpress_db()['table_prefix'] === 'mmcc' . substr(hash('sha256', 'wp-weird-very-long-prefix_'), 0, 8) . '_',
     'unusable WordPress prefix: a prefix of the site\'s own, not a shared mmcc_ (PHP-13)');

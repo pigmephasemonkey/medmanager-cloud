@@ -262,7 +262,9 @@ users can still type its address. So keep at least one host entry, and keep the 
 - `tests/run.php`: PHP unit-level API tests against a real MariaDB database.
 - `servers/`: the list of known servers (see above), `tests/servers.mjs` checks it.
 - `tests/api/`: the shared HTTP test suite (`suite.mjs`) with a runner for each version, and
-  `smoke.mjs`, a read-only check of a deployed server.
+  `smoke.mjs`, a read-only check of a deployed server. `held.mjs` and `move-held.mjs` test what newer apps send
+  (signed key-exchange keys `dh_sig`, the move proof `pwp2`; PROTOCOL.md §6, §11.2) with the vectors in
+  `testvectors/held-v2.json`; `suite.mjs` and `move.mjs` keep testing what older apps send.
 - `VERSION`: the server release (`yyyy.Mdd.N`, see [Releases](#releases)). `GET /v1/server` reports it as `release`
   (PHP reads the file; the Worker bundles it as text through the `rules` entry in `workers/wrangler.jsonc`).
 - `src/Release.php`: signed releases (download, signature and SHA-256 checks, unpack, switch, roll back);
@@ -440,7 +442,8 @@ sh tests/api/run-move.sh                        # moves between two servers: PHP
 
 `run-move.sh` also needs a second test database, `mmcc_test2`, with the same user (ports: `MOVE_PHP1`, `MOVE_PHP2`,
 `MOVE_W1`, `MOVE_W2`). `run-workers.sh` also runs `tests/api/workers-r2.mjs` (envelopes kept in R2: a lost object, the
-daily sweep). `node tests/version.mjs` checks that `workers/VERSION` matches `VERSION`. The GitHub workflow Tests runs
+daily sweep). `run-php.sh` and `run-workers.sh` also run `tests/api/held.mjs`, and `run-move.sh` also runs
+`tests/api/move-held.mjs` for every pair (newer apps' `dh_sig` and `pwp2`). `node tests/version.mjs` checks that `workers/VERSION` matches `VERSION`. The GitHub workflow Tests runs
 all of these except `tests/release/installer.php`.
 
 `MMCC_TEST_PREFIX=mmcc_` runs `tests/run.php` and `run-php.sh` with a table prefix (config `table_prefix`).

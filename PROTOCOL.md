@@ -346,6 +346,32 @@ sends one `rekey` packet per remaining device (`to` = that device). Its `c` is s
 `HKDF(ECDH(sender dh, recipient dh), salt = packet id bytes, info = "mmcc v1 rekey")` instead of `K_pkt`.
 The rekey plaintext is the JSON `{"gk": b64url, "epoch": n}`, not gzipped. Header `epoch` = the new epoch.
 
+**Signed key-exchange keys (`dh_sig`)** (servers with `"dh_sig":true` in `GET /v1/server`, December 2026; older
+apps send none and keep working unchanged):
+
+- `dh_sig` = ECDSA P-256 SHA-256 signature (DER, base64url, §1) by the device's own signing key over the UTF-8 text
+  `"mmcc v1 dh-key\n" + group + "\n" + device id + "\n" + dh_pub`, where `dh_pub` is the base64url SPKI string exactly
+  as on the wire. The signing key is already bound to the id (§1) and to the group by the approval chain (§11.2), so
+  this binds `dh_pub` to the device. Test vector: `testvectors/held-v2.json` (`dh_sig`; ECDSA is randomized, so verify
+  it: a fresh signature differs).
+- Where it travels: optional `dh_sig` in the `device` object of `POST /v1/groups` and `POST /v1/pairing/join`, optional in
+  `POST /v1/devices/rotate` (made by the NEW key over the NEW id and the new `dh_pub`), and
+  `PUT /v1/devices/self/dh-sig {"dh_sig"}` for a device that has none yet (§7.3). Servers verify every one they are
+  given against the device's own `sign_pub`, `dh_pub` and group and answer `400 bad_signature` when it fails (a
+  malformed value is `400 bad_field`); the PUT writes nothing when the value is unchanged and answers
+  `409 group_moving` during a move's freeze. Every row of `GET /v1/devices` carries `dh_sig` (null when missing,
+  retired rows too), so the list's `rev` changes when one is added. A move order lists it (§11.2), and servers keep it
+  through `prepare-in`, `revert-out` and retired rows. A `404` from the PUT means an older server: stop asking that
+  address for the rest of the run.
+- Clients: make `dh_sig` at group creation, join and rotation; when the own row's `dh_sig` is null, send the PUT.
+  Check every listed device's `dh_sig` when present: one that doesn't verify makes that device untrusted ("its
+  key-exchange key isn't signed by it"). A missing one is accepted as before (the R1 key pin) until enforce mode.
+  Enforce mode is sticky and kept per group in the device's own identity/settings: it turns on the first time a
+  verified device list shows a valid `dh_sig` on every approved device, this device included. In enforce mode a device
+  without a valid `dh_sig` is untrusted (no rekey is sealed to it, its packets are refused). Also sticky per device: once
+  a device was seen with a valid `dh_sig`, a later list without one makes it untrusted.
+- Rekeys and full-copy rekeys are sealed only to devices whose `dh_pub` passed these checks.
+
 ## 7. HTTP API (JSON over HTTPS)
 
 Base URL: `https://medmanager.stealthit.ca/v1/`. Errors: HTTP status + `{"error":"code","message":"…"}`.
@@ -367,16 +393,16 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
-| `POST /v1/groups` | signed | Create group: `{"group","kdf":{"alg":"pbkdf2-sha256","iter","salt"},"device":{"id","sign_pub","dh_pub","name"},"ts"}` |
+| `POST /v1/groups` | signed | Create group: `{"group","kdf":{"alg":"pbkdf2-sha256","iter","salt"},"device":{"id","sign_pub","dh_pub","name","dh_sig"?},"ts"}` (`dh_sig`: §6, servers with `"dh_sig":true`) |
 | `GET /v1/groups/self` | token | `{"group","epoch","kdf"}` |
 | `POST /v1/groups/epoch` | token | `{"epoch"}` (must be current + 1) |
 | `POST /v1/pairing` | token | Start pairing (§6) |
-| `POST /v1/pairing/join` | signed | Join with a code |
+| `POST /v1/pairing/join` | signed | Join with a code (§6 step 2; the `device` object may carry `dh_sig`, §6) |
 | `GET /v1/pairing/{id}` | token | Read state (approver; new device after approval) |
 | `POST /v1/pairing/{id}/status` | signed | New device before approval: `{"status":"pending"\|"approved"\|"cancelled"\|"expired"}` |
 | `POST /v1/pairing/{id}/approve` | token | Approve |
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
-| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen","kind","holds_all"}],"self","rev"}`; `rev`: see below. `kind` (string) and `holds_all` (bool) are what the device last reported, null before that and on retired rows (servers with `"device_kind":true`) |
+| `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen","kind","holds_all","dh_sig"}],"self","rev"}`; `rev`: see below. `kind` (string) and `holds_all` (bool) are what the device last reported, null before that and on retired rows (servers with `"device_kind":true`). `dh_sig` (§6): the device's signature over its key-exchange key, null when missing (servers with `"dh_sig":true`) |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
 | `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only). Only an `approved` or `pending` device: a `rotated` or `revoked` row answers `409 not_revocable` (a rotated row stays, since it approved its successor's key) |
 | `POST /v1/admin/purge` | cron key (`X-Cron-Key` header) | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
@@ -387,6 +413,7 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/packets/skip` | token | `{"kinds":["picture","thumb"]}`: ack every waiting packet of those kinds without downloading |
 | `POST /v1/devices/self/resynced` | token | Clear the resync flag after applying a snapshot |
 | `PUT /v1/devices/self/kind` | token | Any approved device, view-only too: `{"kind":"desktop"\|"android64"\|"android32"\|"ereader"\|"other","holds_all":bool}` → `{"ok":true}`; anything else 400 `bad_field`. Who sends a full copy: §6 step 6 |
+| `PUT /v1/devices/self/dh-sig` | token | Any approved device, view-only too: `{"dh_sig"}` → `{"ok":true}`; checked against the row's `sign_pub`, `dh_pub` and group (`400 bad_signature`), malformed `400 bad_field`, no write when unchanged, `409 group_moving` during a freeze. §6, servers with `"dh_sig":true` (an older server answers 404) |
 | `PUT /v1/backup` | token | `{"token_hash", "blob"}` (recovery backup) |
 | `POST /v1/backup/fetch` | none (rate limited) | `{"group","token"}` → `{"blob","kdf"}` |
 | `DELETE /v1/backup` | token | Remove backup |
@@ -466,6 +493,8 @@ its own address `public_url` (Workers `PUBLIC_URL`). `GET /v1/server` (no auth) 
 `{"version","url","sign_pub","move":true}`; without both values `{"sign_pub":null,"move":false}`, and
 every `/v1/move/*` endpoint answers `501 move_unsupported`.
 `"device_kind":true` (always, on servers that have it) says the server takes `PUT /v1/devices/self/kind` (§7.3).
+`"dh_sig":true` says the server keeps and checks `dh_sig` (§6) and takes `PUT /v1/devices/self/dh-sig`;
+`"move_pwp2":true` says it takes move orders with `pwp2` (§11.2). Both always, on servers that have them.
 The answer may also carry `"release"`, the server software release (e.g. `"2026.1220.1"`, the repository's
 `VERSION` file, numbered by date like the app since 2026.1220.1; earlier `"1.0.0"`); it is informational, and clients
 don't need it.
@@ -484,6 +513,27 @@ Wire form: `{"o","s","gkp","pwp"}`; `s` by `by` over `"mmcc v1 move-order\n" + o
 store the proofs; devices check them. Test vector: GK = bytes 01..20, PK = bytes a0..bf,
 H = `6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b` →
 gkp `a7QDN6v8X4TzdtiurUnAaICYQXJhUH0qRMoSzRBIYtg`, pwp `yfPVG-cTSoZ3jI-7OYStzjCbDKDIR6vLoKy-JqZC4uA`.
+
+**Second move proof `pwp2`** (servers with `"move_pwp2":true`, December 2026). `pwp` lets whoever holds it test
+password guesses offline; `pwp2` mixes in the group key, which servers never have:
+`pwp2 = b64url(HMAC-SHA256(HKDF-SHA256(ikm = PK || GK, salt empty, info "mmcc v2 move-pw", 32), ASCII H))`, with `GK`
+the group key of the order's `epoch`. Test vector (`testvectors/held-v2.json`, `pwp2`): the GK, PK and H above →
+`QfPPjjkn0xz-wQaUXR4RG5W24wgNHm9aAvKxw5xvLkk`.
+
+- Wire form: `{"o","s","gkp","pwp"?,"pwp2"?}`. Servers with `"move_pwp2":true` take an order with `pwp2` and no `pwp`,
+  require at least one of the two (`400 bad_field`), store both and return both from `POST /v1/move/lookup` (null when
+  absent).
+- Making an order: always include `pwp2`. Include `pwp` too only when the old or the new server lacks `"move_pwp2"`,
+  or some approved device in the group lacks a valid `dh_sig` (§6; an older app that only knows `pwp`).
+- Checking an order: `pwp2` present → it must verify; `pwp` present → verify as before; in §6 enforce mode `pwp2` is
+  required.
+
+**`dh_sig` in the order's `devices`** (newer apps): each entry may also carry `dh_sig` as `GET /v1/devices` lists it
+(null when missing). Older apps leave the field out. `prepare-in` checks every non-null `dh_sig` against that entry's
+`sign_pub`, `dh_pub`, id and the order's group (`400 bad_chain`); `prepare-out` compares an entry's `dh_sig` with the
+old server's row only when the entry has the field (`409 order_mismatch` if they differ); the new server keeps it on
+the device rows and retired rows it makes. A device whose `dh_sig` an older app's order left out sends it again on the
+new server (§6, the PUT).
 
 Receipt `{"r","s"}`: `r` = `{"v":1,"order":H,"group","server","phase","at",...}`, `s` by the server's
 move key over `"mmcc v1 move-receipt\n" + r`, checked against the key named in the order. Phases:
@@ -506,9 +556,9 @@ the device's own predecessor (`rotated`, `replaced_by` = this id, same view-only
 | `POST /v1/move/activate-in` | none | `{"order":H,"peer":<committed-out>}` → `activated-in`; no expiry check |
 | `POST /v1/move/abandon-in` | none | `{"order":H,"s"}`, `s` by a writer in the order over `"mmcc v1 move-abandon\n" + H` → `abandoned-in` |
 | `POST /v1/move/revert-out` | signed (§7.2), writer in the order | `{"order":H,"peer":<abandoned-in>}` → `reverted-out`; group back, every device needs a snapshot |
-| `POST /v1/move/lookup` | signed, device in the order (10 per IP per 10 min) | `{"group"}` → `{"o","s","gkp","pwp","committed"}` |
+| `POST /v1/move/lookup` | signed, device in the order (10 per IP per 10 min) | `{"group"}` → `{"o","s","gkp","pwp","pwp2","committed"}` (`pwp` or `pwp2` null when the order carried none; `pwp2` on servers with `"move_pwp2":true`) |
 | `POST /v1/devices/{id}/rotate-request` | token, writer | `{"created","s"}`, `s` over `"mmcc v1 rotate-request\n" + group + "\n" + id + "\n" + created` (≤ 7 days old) |
-| `POST /v1/devices/rotate` | token of the old key | `{"sign_pub","dh_pub","name","approval","proof"}` → `{"ok","device"}` |
+| `POST /v1/devices/rotate` | token of the old key | `{"sign_pub","dh_pub","name","approval","proof","dh_sig"?}` → `{"ok","device"}`; `dh_sig` by the new key over the new id (§6) |
 
 Every move endpoint is keyed by `H`, so a repeat returns the stored receipt. While the 15-minute freeze
 lasts, uploads, pairing, approve, revoke, epoch change, backup changes and rotation answer

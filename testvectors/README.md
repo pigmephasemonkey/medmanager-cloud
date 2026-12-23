@@ -14,3 +14,7 @@ Made by the MedManager app's merge engine (`port/MedManager.Core.Tests/SyncVecto
   sub-keys, a sealed device name, a picture id, a recovery code and its backup token.
 
 Notes: `f` in a `set` may also hold the key columns; receivers ignore those (they come from `k`).
+- `held-v2.json` (not an apply case, so not in `index.json`): `dh_sig`, a device's signature over its own
+  key-exchange key (PROTOCOL.md §6; fixed signing and key-exchange keys, the signed text and one signature, which
+  must verify: ECDSA is randomized), and `pwp2`, the second move proof (§11.2; same GK, PK and H as the `pwp` vector,
+  which is repeated as `pwp_v1`). The servers' tests use it (`tests/run.php`, `tests/api/held.mjs`).

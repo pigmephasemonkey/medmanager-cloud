@@ -1,0 +1,21 @@
+{
+ "pwp2": {
+  "gk_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "pk_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "h": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+  "info": "mmcc v2 move-pw",
+  "pwp2": "QfPPjjkn0xz-wQaUXR4RG5W24wgNHm9aAvKxw5xvLkk",
+  "pwp_v1": "yfPVG-cTSoZ3jI-7OYStzjCbDKDIR6vLoKy-JqZC4uA"
+ },
+ "dh_sig": {
+  "group": "00112233445566778899aabbccddeeff",
+  "sign_priv_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+  "sign_pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAhfmF_C2RDkoJ4-WmZ5pojpPLBUr321s32bluAKC1O0ZSn3ry5dxLS3aPKhaqHZaVvRfx1hZllLyiXxlMG5XlA",
+  "id": "76805a63a6980c18075424a13f32772d",
+  "dh_priv_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+  "dh_pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1lqTl3yqPRsIGFL_V6eeRl8WYFdzBLrq1QXdOkhYnPNQGF6JU3LfYiHqOhN1V-Rz_dtnVfBb1QfDxTP86ckShQ",
+  "message": "mmcc v1 dh-key\n00112233445566778899aabbccddeeff\n76805a63a6980c18075424a13f32772d\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1lqTl3yqPRsIGFL_V6eeRl8WYFdzBLrq1QXdOkhYnPNQGF6JU3LfYiHqOhN1V-Rz_dtnVfBb1QfDxTP86ckShQ",
+  "dh_sig": "MEUCICgJO8h9cjzYTYvr2aO8DqOvO2jF9trPZj6Kv5m4YTEOAiEA0Vdo7cbYODd1DN-1j8A_6k7e9oeoS5DTDKaQ_ZmV588",
+  "note": "ECDSA is randomized: verify this dh_sig; a fresh signature differs"
+ }
+}

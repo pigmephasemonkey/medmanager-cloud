@@ -24,6 +24,8 @@ until curl -fsS "http://127.0.0.1:$PORT/v1/ping" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 300 ] && { cat "$LOG"; echo "wrangler dev did not start"; exit 1; }; sleep 0.2
 done
 MMCC_BASE_URL="http://127.0.0.1:$PORT" MMCC_CRON_KEY=cronsecret node "$ROOT/tests/api/suite.mjs"
+# Signed key-exchange keys (dh_sig, PROTOCOL.md §6).
+MMCC_BASE_URL="http://127.0.0.1:$PORT" node "$ROOT/tests/api/held.mjs"
 # Envelopes in R2: a lost object is dropped, the daily sweep deletes objects without a packet row.
 MMCC_BASE_URL="http://127.0.0.1:$PORT" MMCC_CRON_KEY=cronsecret MMCC_STATE="$TMP/state" node "$ROOT/tests/api/workers-r2.mjs"
 # D1 budget (free plan: 100,000 rows written a day): the per-IP request counter is kept in memory, not in D1.

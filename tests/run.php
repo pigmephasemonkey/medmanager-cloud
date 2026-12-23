@@ -50,6 +50,27 @@ function check(bool $ok, string $what): void
 check($halfDone === null, 'a half-finished migration run completes on the next run: ' . $halfDone);
 check(in_array('rotate_request', $colNames, true) && in_array('holds_all', $colNames, true), 'the missing columns are added');
 check((int) $migRows === 2, 'both migrations recorded after the re-run');
+// 005 half done: devices.dh_sig made, retired_devices.dh_sig and moves.pwp2 not, nothing recorded
+$db->exec("DELETE FROM schema_migrations WHERE name = '005_dh_sig_pwp2.sql'");
+$db->exec('ALTER TABLE retired_devices DROP COLUMN dh_sig');
+$db->exec('ALTER TABLE moves DROP COLUMN pwp2');
+$halfDone = null;
+try {
+    App::migrate($db, dirname(__DIR__) . '/migrations');
+} catch (Throwable $e) {
+    $halfDone = $e->getMessage();
+}
+$colsOf = function (string $t) use ($db): array {
+    $st = $db->query("SELECT * FROM $t LIMIT 0");
+    $out = [];
+    for ($i = 0; $i < $st->columnCount(); $i++) {
+        $out[] = $st->getColumnMeta($i)['name'];
+    }
+    return $out;
+};
+check($halfDone === null && in_array('dh_sig', $colsOf('devices'), true) && in_array('dh_sig', $colsOf('retired_devices'), true)
+    && in_array('pwp2', $colsOf('moves'), true), '005 completes on the next run: ' . $halfDone);
+check((int) $db->query("SELECT COUNT(*) FROM schema_migrations WHERE name = '005_dh_sig_pwp2.sql'")->fetchColumn() === 1, '005 recorded');
 
 final class Dev
 {
@@ -498,6 +519,75 @@ putenv('MMCC_CONFIG');
 check(MmCloud\ipInList('10.1.2.3', ['10.0.0.0/8']) && MmCloud\ipInList('2001:db8::5', ['2001:db8::/32']) && !MmCloud\ipInList('11.0.0.1', ['10.0.0.0/8'])
     && MmCloud\ipInList('192.168.1.7', ['192.168.1.7']) && !MmCloud\ipInList('10.0.0.1', ['::/0']) && MmCloud\ipInList('10.255.0.1', ['10.0.0.0/9']) === false,
     'trusted_proxies ranges (PHP-8)');
+
+// ---- held changes (Dec 23, 2026): signed key-exchange keys (dh_sig, PROTOCOL.md §6) and pwp2 (§11.2)
+$hv = json_decode((string) file_get_contents(dirname(__DIR__) . '/testvectors/held-v2.json'), true);
+$dv = $hv['dh_sig'];
+check(App::deviceIdOf($dv['sign_pub']) === $dv['id'], 'vector: device id');
+check(App::dhSigText($dv['group'], $dv['id'], $dv['dh_pub']) === $dv['message'], 'vector: dh-key text');
+check(App::dhSigOk($dv['group'], $dv['id'], $dv['sign_pub'], $dv['dh_pub'], $dv['dh_sig']), 'vector: dh_sig verifies');
+check(!App::dhSigOk(str_repeat('0', 32), $dv['id'], $dv['sign_pub'], $dv['dh_pub'], $dv['dh_sig']), 'vector: another group fails');
+check(!App::dhSigOk($dv['group'], $dv['id'], $dv['sign_pub'], (new Dev())->dhPub, $dv['dh_sig']), 'vector: another dh_pub fails');
+check(!App::dhSigOk($dv['group'], $dv['id'], $dv['sign_pub'], $dv['dh_pub'], 'AAAA') && !App::dhSigOk($dv['group'], $dv['id'], $dv['sign_pub'], $dv['dh_pub'], 'A'),
+    'vector: a signature that is no DER (or no base64) fails without an error');
+$pv = $hv['pwp2'];
+$pwKey = static fn(string $ikm, string $info): string => hash_hkdf('sha256', $ikm, 32, $info, '');
+check(App::b64u(hash_hmac('sha256', $pv['h'], $pwKey(hex2bin($pv['pk_hex']) . hex2bin($pv['gk_hex']), $pv['info']), true)) === $pv['pwp2'], 'vector: pwp2');
+check(App::b64u(hash_hmac('sha256', $pv['h'], $pwKey(hex2bin($pv['pk_hex']), 'mmcc v1 move-pw'), true)) === $pv['pwp_v1'], 'vector: pwp (v1)');
+// The vector's device (its private key as SEC1 DER), creating the vector's group with the vector's dh_sig.
+$vd = new Dev();
+$spkiBin = App::unb64u($dv['sign_pub']);
+$sec1 = "\x30\x77\x02\x01\x01\x04\x20" . hex2bin($dv['sign_priv_hex']) . "\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\xa1\x44\x03\x42\x00" . substr($spkiBin, -65);
+$vd->sign = openssl_pkey_get_private("-----BEGIN EC PRIVATE KEY-----\n" . chunk_split(base64_encode($sec1), 64, "\n") . "-----END EC PRIVATE KEY-----\n");
+$vd->signPub = $dv['sign_pub'];
+$vd->dhPub = $dv['dh_pub'];
+$vd->id = $dv['id'];
+$dhSigOf = static fn(Dev $d, string $g): string => $d->sig(App::dhSigText($g, $d->id, $d->dhPub));
+[$st, $r] = signed($vd, '/v1/groups', ['group' => $dv['group'], 'kdf' => $kdf, 'device' => ['dh_sig' => $dhSigOf(new Dev(), $dv['group'])]], '10.4.0.1');
+check($st === 400 && $r['error'] === 'bad_signature', 'create: a dh_sig by another key ' . json_encode($r));
+[$st, $r] = signed($vd, '/v1/groups', ['group' => $dv['group'], 'kdf' => $kdf, 'device' => ['dh_sig' => $dv['dh_sig']]], '10.4.0.1');
+check($st === 200, 'create the vector group with the vector dh_sig ' . json_encode($r));
+login($vd);
+$vRow = fn(Dev $as, string $id) => array_column(call('GET', '/v1/devices', null, $as)[1]['devices'], null, 'id')[$id] ?? null;
+check($vRow($vd, $vd->id)['dh_sig'] === $dv['dh_sig'], 'creator row keeps the dh_sig');
+$fresh = $dhSigOf($vd, $dv['group']); // made by PHP's OpenSSL, checked the same way
+check($fresh !== $dv['dh_sig'] && call('PUT', '/v1/devices/self/dh-sig', ['dh_sig' => $fresh], $vd) === [200, ['ok' => true]], 'PUT dh-sig: a fresh signature');
+check($vRow($vd, $vd->id)['dh_sig'] === $fresh, 'PUT dh-sig stored');
+// no write when unchanged: count UPDATEs of the devices table with a trigger
+$db->exec('CREATE TABLE IF NOT EXISTS mmcc_upd_count (n INT NOT NULL)');
+$db->exec('DELETE FROM mmcc_upd_count');
+$db->exec('INSERT INTO mmcc_upd_count (n) VALUES (0)');
+$db->exec("CREATE TRIGGER mmcc_upd_trg AFTER UPDATE ON `{$pfx}devices` FOR EACH ROW UPDATE mmcc_upd_count SET n = n + 1");
+$updates = fn(): int => (int) $db->query('SELECT n FROM mmcc_upd_count')->fetchColumn();
+call('PUT', '/v1/devices/self/dh-sig', ['dh_sig' => $fresh], $vd);
+check($updates() === 0, 'PUT dh-sig with the same value writes nothing');
+call('PUT', '/v1/devices/self/dh-sig', ['dh_sig' => $dv['dh_sig']], $vd);
+check($updates() === 1 && $vRow($vd, $vd->id)['dh_sig'] === $dv['dh_sig'], 'a changed value is one write');
+$db->exec('DROP TRIGGER mmcc_upd_trg');
+$db->exec('DROP TABLE mmcc_upd_count');
+// join and rotate keep the dh_sig; a bad one is refused
+$jd = new Dev();
+$code = 'VECT' . random_int(1000, 9999);
+[, $pr] = call('POST', '/v1/pairing', ['code_hash' => hash('sha256', $code)], $vd);
+[$st, $r] = signed($jd, '/v1/pairing/join', ['code_hash' => hash('sha256', $code), 'device' => ['dh_sig' => $dhSigOf($jd, $group)]], '10.4.0.2');
+check($st === 400 && $r['error'] === 'bad_signature', 'join: a dh_sig for another group ' . json_encode($r));
+[$st, $r] = signed($jd, '/v1/pairing/join', ['code_hash' => hash('sha256', $code), 'device' => ['dh_sig' => $dhSigOf($jd, $dv['group'])]], '10.4.0.2');
+check($st === 200, 'join with a dh_sig ' . json_encode($r));
+check((string) $db->query("SELECT dh_sig FROM devices WHERE id = '{$jd->id}' AND status = 'pending'")->fetchColumn() !== '', 'the pending row keeps the dh_sig');
+call('POST', "/v1/pairing/{$pr['pairing']}/approve", ['wrapped' => ['n' => 'AAAAAAAAAAAAAAAA', 'c' => 'BBBB'],
+    'approval' => $vd->sig("mmcc v1 approve\n{$dv['group']}\n{$jd->id}\n0")], $vd);
+login($jd);
+check(is_string($vRow($vd, $jd->id)['dh_sig'] ?? null), 'approved row listed with its dh_sig');
+$jd2 = new Dev();
+$rot = ['sign_pub' => $jd2->signPub, 'dh_pub' => $jd2->dhPub, 'name' => null,
+    'approval' => $jd->sig("mmcc v1 approve\n{$dv['group']}\n{$jd2->id}\n0"), 'proof' => $jd2->sig("mmcc v1 rotate\n{$dv['group']}\n{$jd->id}\n{$jd2->id}")];
+[$st, $r] = call('POST', '/v1/devices/rotate', $rot + ['dh_sig' => $dhSigOf($jd, $dv['group'])], $jd);
+check($st === 400 && $r['error'] === 'bad_signature', 'rotate: a dh_sig by the old key ' . json_encode($r));
+$sigJd2 = $dhSigOf($jd2, $dv['group']);
+check(call('POST', '/v1/devices/rotate', $rot + ['dh_sig' => $sigJd2], $jd)[0] === 200, 'rotate with a dh_sig');
+check($vRow($vd, $jd2->id)['dh_sig'] === $sigJd2 && is_string($vRow($vd, $jd->id)['dh_sig']), 'both rows keep their dh_sig');
+$si = call('GET', '/v1/server')[1];
+check($si['dh_sig'] === true && $si['move_pwp2'] === true, 'server info: dh_sig and move_pwp2');
 
 // ---- migrations run once per stamp
 $mdir = sys_get_temp_dir() . '/mmcc-test-migrations-' . bin2hex(random_bytes(4));

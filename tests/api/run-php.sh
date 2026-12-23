@@ -28,3 +28,5 @@ until curl -fsS "http://127.0.0.1:$PORT/v1/ping" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 50 ] && { cat "$LOG"; echo "PHP server did not start"; exit 1; }; sleep 0.2
 done
 MMCC_BASE_URL="http://127.0.0.1:$PORT" MMCC_CRON_KEY=cronsecret node "$ROOT/tests/api/suite.mjs"
+# Signed key-exchange keys (dh_sig, PROTOCOL.md §6).
+MMCC_BASE_URL="http://127.0.0.1:$PORT" node "$ROOT/tests/api/held.mjs"

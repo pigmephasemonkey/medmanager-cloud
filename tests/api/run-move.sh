@@ -1,5 +1,6 @@
 #!/bin/sh
-# Move tests (tests/api/move.mjs) between two servers: two PHP servers, two Workers servers, and both mixes.
+# Move tests (tests/api/move.mjs, and move-held.mjs for newer apps' orders) between two servers: two PHP servers,
+# two Workers servers, and both mixes.
 #   sh tests/api/run-move.sh                 (all four pairs)
 #   sh tests/api/run-move.sh php-php         (or workers-workers, php-workers, workers-php)
 # Env: MMCC_TEST_DSN / MMCC_TEST_DSN2 / MMCC_TEST_USER / MMCC_TEST_PASS for the two PHP databases
@@ -71,6 +72,8 @@ for pair in $PAIRS; do
   esac
   echo "== $pair"
   MMCC_OLD_URL="http://127.0.0.1:$A" MMCC_NEW_URL="http://127.0.0.1:$B" node "$ROOT/tests/api/move.mjs" || FAIL=1
+  # Orders from newer apps: dh_sig in the device entries, pwp2 (PROTOCOL.md §6, §11.2).
+  MMCC_OLD_URL="http://127.0.0.1:$A" MMCC_NEW_URL="http://127.0.0.1:$B" node "$ROOT/tests/api/move-held.mjs" || FAIL=1
 done
 if [ $FAIL -ne 0 ]; then for f in "$TMP"/*.log; do echo "--- $f"; grep -v -e " Accepted$" -e " Closing$" "$f" | tail -n 30; done; fi
 exit $FAIL

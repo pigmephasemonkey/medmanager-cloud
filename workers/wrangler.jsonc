@@ -28,4 +28,6 @@
   // (deploy.sh does that, so later deploys and Workers Builds keep it; never both):
   //   PUBLIC_URL  this Worker's own address, e.g. "https://medmanager-cloud.<you>.workers.dev" (no trailing /)
   // Without both MOVE_KEY and PUBLIC_URL, GET /v1/server says "move": false and /v1/move/* answers 501.
+  // Optional vars, server-wide limits (PHP config max_groups, max_total_bytes): MAX_GROUPS (default "200") and
+  // MAX_TOTAL_BYTES (default 5 GB, "5368709120"). Past either, new groups and moves in answer 507 server_full.
 }

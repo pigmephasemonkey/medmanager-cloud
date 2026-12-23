@@ -218,6 +218,9 @@ function serve(): void
         } elseif (function_exists('litespeed_finish_request')) {
             litespeed_finish_request();
         } else {
+            while (ob_get_level() > 0 && @ob_end_flush()) {
+                // send what PHP's own output buffers hold
+            }
             @flush();
         }
         try {

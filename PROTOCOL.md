@@ -364,6 +364,8 @@ apps send none and keep working unchanged):
   through `prepare-in`, `revert-out` and retired rows. A `404` from the PUT means an older server: stop asking that
   address for the rest of the run.
 - Clients: make `dh_sig` at group creation, join and rotation; when the own row's `dh_sig` is null, send the PUT.
+  A joining device learns the group id only from the join's answer, so it usually sends its `dh_sig` with the PUT
+  right after approval (the `device` object of the join may carry one when the device already knows the group).
   Check every listed device's `dh_sig` when present: one that doesn't verify makes that device untrusted ("its
   key-exchange key isn't signed by it"). A missing one is accepted as before (the R1 key pin) until enforce mode.
   Enforce mode is sticky and kept per group in the device's own identity/settings: it turns on the first time a

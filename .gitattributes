@@ -1,0 +1,4 @@
+# The release number files are bundled into the Worker as text: keep them LF on every OS, so a Windows checkout
+# builds the same Worker bundle (workers/build-bundle.mjs) as Linux.
+VERSION text eol=lf
+workers/VERSION text eol=lf

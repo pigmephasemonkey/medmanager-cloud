@@ -63,8 +63,30 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const B64U = /^[A-Za-z0-9_-]+$/;
 /** A sealed device name: the same limit as PUT /v1/devices/self, wherever a name is stored (PHP B64U_NAME). */
 const B64U_NAME = /^[A-Za-z0-9_-]{1,2000}$/;
-/** A move proof (gkp, pwp): b64url of 32 bytes (PHP B64U_PROOF). */
+/** A move proof (gkp, pwp, pwp2): b64url of 32 bytes (PHP B64U_PROOF). */
 const B64U_PROOF = /^[A-Za-z0-9_-]{1,100}$/;
+/** A device's signature over its key-exchange key (dh_sig, §6): DER ECDSA P-256, base64url (PHP B64U_SIG). */
+const B64U_SIG = /^[A-Za-z0-9_-]{1,200}$/;
+
+/** The text a device signs to bind its key-exchange key to its signing key (dh_sig, PROTOCOL.md §6; PHP App::dhSigText()). */
+export function dhSigText(group: string, id: string, dhPub: string): string {
+  return 'mmcc v1 dh-key\n' + group + '\n' + id + '\n' + dhPub;
+}
+
+/** PHP App::dhSigOk(): true when sig is signPub's signature over the dh-key text; one that doesn't decode is false. */
+export async function dhSigOk(group: string, id: string, signPub: string, dhPub: string, sig: string): Promise<boolean> {
+  try {
+    return await verify(signPub, dhSigText(group, id, dhPub), sig);
+  } catch (e) {
+    if (e instanceof HttpError) return false;
+    throw e;
+  }
+}
+
+/** PHP App::requireDhSig(): 400 bad_signature when a given dh_sig doesn't verify for this device. */
+async function requireDhSig(sig: string | null, group: string, id: string, signPub: string, dhPub: string): Promise<void> {
+  if (sig !== null && !(await dhSigOk(group, id, signPub, dhPub, sig))) throw new HttpError(400, 'bad_signature', 'dh_sig does not verify');
+}
 /** PHP '/^.{1,10000}$/s' counts bytes. */
 const ANY: Check = (s) => {
   const n = byteLength(s);
@@ -221,6 +243,7 @@ export class App {
     if (m === 'PUT' && r === 'devices/self') return this.deviceRename(this.json(body));
     if (m === 'POST' && r === 'devices/self/resynced') return this.deviceResynced();
     if (m === 'PUT' && r === 'devices/self/kind') return this.deviceKind(this.json(body));
+    if (m === 'PUT' && r === 'devices/self/dh-sig') return this.deviceDhSig(this.json(body));
     if (m === 'POST' && (mm = /^devices\/([0-9a-f]{32})\/revoke$/.exec(r))) return this.deviceRevoke(mm[1]);
     if (m === 'POST' && r === 'packets') return this.packetUpload(body);
     if (m === 'GET' && r === 'packets') return this.packetFetch(q);
@@ -264,6 +287,11 @@ export class App {
       throw new HttpError(400, 'bad_field', `bad or missing field: ${k}`);
     }
     return v;
+  }
+
+  /** PHP App::optDhSig(): the optional "dh_sig": null when absent or null, else 400 bad_field if malformed. */
+  private optDhSig(a: unknown): string | null {
+    return field(a, 'dh_sig') === null ? null : this.str(a, 'dh_sig', B64U_SIG);
   }
 
   /** Signed request (PHP App::signed()): {"p": payload-json-string, "s": sig}. Key = payload.device.sign_pub. */
@@ -439,6 +467,8 @@ export class App {
     const dh = this.str(dev, 'dh_pub', B64U);
     await importP256(dh);
     const name = field(dev, 'name') !== null ? this.str(dev, 'name', B64U_NAME) : null;
+    const dhSig = this.optDhSig(dev);
+    await requireDhSig(dhSig, gid, String(did), String(dev.sign_pub), dh);
     if ((await this.one('SELECT id FROM sync_groups WHERE id = ?', gid)) !== null
       || (await this.one('SELECT id FROM devices WHERE id = ?', did)) !== null) {
       throw new HttpError(409, 'exists');
@@ -447,8 +477,8 @@ export class App {
     await this.db.batch([
       this.db.prepare('INSERT INTO sync_groups (id, epoch, kdf, created) VALUES (?, 1, ?, ?)')
         .bind(gid, JSON.stringify({ alg: 'pbkdf2-sha256', iter, salt }), this.now),
-      this.db.prepare("INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, created) VALUES (?, ?, ?, ?, ?, 'approved', 0, ?)")
-        .bind(did, gid, dev.sign_pub, dh, name, this.now),
+      this.db.prepare("INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, created, dh_sig) VALUES (?, ?, ?, ?, ?, 'approved', 0, ?, ?)")
+        .bind(did, gid, dev.sign_pub, dh, name, this.now, dhSig),
     ]);
     return { group: gid, epoch: 1 };
   }
@@ -493,20 +523,22 @@ export class App {
     const dev = p.device as Row;
     const dh = this.str(dev, 'dh_pub', B64U);
     await importP256(dh);
+    const dhSig = this.optDhSig(dev);
     // Every try counts before the lookup (parallel guesses can't pass the limit); a right code gives its try back.
     await this.rateLimit(key, 5, 600000);
     const row = await this.one("SELECT * FROM pairings WHERE code_hash = ? AND status = 'open' AND expires > ?", codeHash, this.now);
     if (row === null) throw new HttpError(404, 'no_pairing');
     await this.run('UPDATE rate_limits SET count = count - 1 WHERE k = ? AND count > 0', key);
+    await requireDhSig(dhSig, String(row.group_id), String(dev.id), String(dev.sign_pub), dh);
     if ((await this.one('SELECT status FROM devices WHERE id = ?', dev.id)) !== null) throw new HttpError(409, 'device_exists');
     // Only while still open: of two joins with the same code one wins, and the other leaves no pending row.
     let res: D1Result[];
     try {
       res = await this.db.batch([
         this.db.prepare("UPDATE pairings SET status = 'joined', new_device_id = ? WHERE id = ? AND status = 'open'").bind(dev.id, row.id),
-        this.db.prepare(`INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created)
-                         SELECT ?, ?, ?, ?, 'pending', ?, ? WHERE EXISTS (SELECT 1 FROM pairings WHERE id = ? AND status = 'joined' AND new_device_id = ?)`)
-          .bind(dev.id, row.group_id, dev.sign_pub, dh, Number(row.view_only), this.now, row.id, dev.id),
+        this.db.prepare(`INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created, dh_sig)
+                         SELECT ?, ?, ?, ?, 'pending', ?, ?, ? WHERE EXISTS (SELECT 1 FROM pairings WHERE id = ? AND status = 'joined' AND new_device_id = ?)`)
+          .bind(dev.id, row.group_id, dev.sign_pub, dh, Number(row.view_only), this.now, dhSig, row.id, dev.id),
       ]);
     } catch (e) {
       if (/UNIQUE/i.test(String(e))) throw new HttpError(409, 'device_exists');
@@ -598,10 +630,10 @@ export class App {
   private async deviceList(): Promise<Row[]> {
     const gid = this.dev.group_id;
     const rows = await this.all(
-      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, kind, holds_all, rotate_request
+      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, kind, holds_all, dh_sig, rotate_request
        FROM devices WHERE group_id = ? AND status <> 'pending'
        UNION ALL
-       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL, NULL, NULL
+       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL, NULL, dh_sig, NULL
        FROM retired_devices WHERE group_id = ? ORDER BY created, id`,
       gid, gid,
     );
@@ -636,6 +668,21 @@ export class App {
     const name = this.str(input, 'name', B64U);
     if (byteLength(name) > 2000) throw new HttpError(400, 'bad_field', 'name');
     await this.run('UPDATE devices SET name = ? WHERE id = ?', name, this.dev.id);
+    return { ok: true };
+  }
+
+  /**
+   * PUT /v1/devices/self/dh-sig (PHP App::deviceDhSig()): a device signs its own key-exchange key; checked against the
+   * row's own keys and group, no write when unchanged, frozen while the group moves.
+   */
+  private async deviceDhSig(input: Json): Promise<Result> {
+    this.requireNotMoving();
+    const sig = this.str(input, 'dh_sig', B64U_SIG);
+    const d = this.dev;
+    if (!(await dhSigOk(String(d.group_id), String(d.id), String(d.sign_pub), String(d.dh_pub), sig))) {
+      throw new HttpError(400, 'bad_signature', 'dh_sig does not verify');
+    }
+    if (d.dh_sig !== sig) await this.run('UPDATE devices SET dh_sig = ? WHERE id = ?', sig, d.id);
     return { ok: true };
   }
 
@@ -1104,7 +1151,9 @@ export class App {
   private async serverInfo(): Promise<Result> {
     const k = await this.moveKey();
     const out: Record<string, unknown> = { version: VERSION, url: this.publicUrl(), sign_pub: k?.spki ?? null, move: k !== null,
-      device_kind: true }; // PUT /v1/devices/self/kind and "kind"/"holds_all" in GET /v1/devices
+      device_kind: true, // PUT /v1/devices/self/kind and "kind"/"holds_all" in GET /v1/devices
+      dh_sig: true, // "dh_sig" kept and checked on join, rotate and PUT /v1/devices/self/dh-sig (§6)
+      move_pwp2: true }; // move orders may carry pwp2 instead of (or with) pwp (§11.2)
     // Optional, informational, as in PHP's Move::serverInfo().
     if (/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(RELEASE)) out.release = RELEASE;
     return out;
@@ -1144,13 +1193,18 @@ export class App {
     return order.devices as Row[];
   }
 
-  /** Reads the wire form {"o","s","gkp","pwp"} and checks the order's shape and signature (not the servers). */
-  private async wireOrder(input: Json): Promise<{ order: Row; h: string; o: string; s: string; gkp: string; pwp: string }> {
+  /**
+   * Reads the wire form {"o","s","gkp","pwp"?,"pwp2"?} (at least one of the two password proofs) and checks the
+   * order's shape and signature (not the servers).
+   */
+  private async wireOrder(input: Json): Promise<{ order: Row; h: string; o: string; s: string; gkp: string; pwp: string | null; pwp2: string | null }> {
     const o = this.str(input, 'o', OBJ);
     if (byteLength(o) > 1000000) throw new HttpError(413, 'too_large');
     const s = this.str(input, 's', B64U);
     const gkp = this.str(input, 'gkp', B64U_PROOF);
-    const pwp = this.str(input, 'pwp', B64U_PROOF);
+    const pwp = field(input, 'pwp') === null ? null : this.str(input, 'pwp', B64U_PROOF);
+    const pwp2 = field(input, 'pwp2') === null ? null : this.str(input, 'pwp2', B64U_PROOF);
+    if (pwp === null && pwp2 === null) throw new HttpError(400, 'bad_field', 'bad or missing field: pwp (or pwp2)');
     let order: unknown = null;
     try {
       order = JSON.parse(o);
@@ -1190,7 +1244,7 @@ export class App {
       const id = this.str(d, 'id', HEX32);
       this.str(d, 'sign_pub', B64U);
       this.str(d, 'dh_pub', B64U);
-      for (const [k, pat] of [['name', B64U_NAME], ['approved_by', HEX32], ['approval', B64U], ['replaced_by', HEX32]] as const) {
+      for (const [k, pat] of [['name', B64U_NAME], ['approved_by', HEX32], ['approval', B64U], ['replaced_by', HEX32], ['dh_sig', B64U_SIG]] as const) {
         if (field(d, k) !== null) this.str(d, k, pat);
       }
       const st = field(d, 'status');
@@ -1206,7 +1260,7 @@ export class App {
       throw new HttpError(403, 'not_writer', 'by must be an approved writer in the order');
     }
     if (!(await verify(String(signer.sign_pub), 'mmcc v1 move-order\n' + o, s))) throw new HttpError(401, 'bad_signature');
-    return { order: ord, h: await sha256Hex(o), o, s, gkp, pwp };
+    return { order: ord, h: await sha256Hex(o), o, s, gkp, pwp, pwp2 };
   }
 
   private static sameKdf(stored: unknown, order: Row): boolean {
@@ -1248,16 +1302,23 @@ export class App {
         throw new HttpError(400, 'bad_chain', 'approval does not verify for ' + d.id);
       }
     }
+    // A listed dh_sig (§6) is the device's own signature over its key-exchange key.
+    for (const d of devs) {
+      const sig = field(d, 'dh_sig');
+      if (sig !== null && !(await dhSigOk(group, String(d.id), String(d.sign_pub), String(d.dh_pub), String(sig)))) {
+        throw new HttpError(400, 'bad_chain', 'dh_sig does not verify for ' + d.id);
+      }
+    }
     if (creators !== 1) throw new HttpError(400, 'bad_chain', 'exactly one creator expected');
   }
 
   /** A group's approved, revoked and rotated rows (devices and retired_devices), as the order lists them. */
   private async orderRows(gid: string): Promise<Row[]> {
     const rows = await this.all(
-      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created FROM devices
+      `SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, dh_sig FROM devices
        WHERE group_id = ? AND status IN ('approved', 'revoked', 'rotated')
        UNION ALL
-       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created FROM retired_devices
+       SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, dh_sig FROM retired_devices
        WHERE group_id = ? ORDER BY created, id`,
       gid, gid,
     );
@@ -1268,10 +1329,12 @@ export class App {
     return rows;
   }
 
+  /** a: this server's row, b: the order's entry. An entry without "dh_sig" (an older app's order) skips that field. */
   private static sameDevice(a: Row, b: Row): boolean {
     for (const k of ['id', 'sign_pub', 'dh_pub', 'name', 'status', 'approved_by', 'approval', 'replaced_by']) {
       if (field(a, k) !== field(b, k)) return false;
     }
+    if (Object.prototype.hasOwnProperty.call(b, 'dh_sig') && field(a, 'dh_sig') !== field(b, 'dh_sig')) return false;
     return a.view_only === b.view_only && Number(a.created) === Number(b.created);
   }
 
@@ -1350,9 +1413,9 @@ export class App {
       this.db.prepare("UPDATE sync_groups SET state = 'moving_out' WHERE id = ?").bind(gid),
       this.db.prepare("UPDATE pairings SET status = 'cancelled' WHERE group_id = ? AND status IN ('open', 'joined')").bind(gid),
       this.db.prepare("DELETE FROM devices WHERE group_id = ? AND status = 'pending'").bind(gid),
-      this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, state, expires, receipt_prepared, created, updated)
-                       VALUES (?, 'out', ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
-        .bind(w.h, gid, w.o, w.s, w.gkp, w.pwp, Number(order.expires), phpJson(receipt), this.now, this.now),
+      this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
+                       VALUES (?, 'out', ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
+        .bind(w.h, gid, w.o, w.s, w.gkp, w.pwp ?? '', w.pwp2, Number(order.expires), phpJson(receipt), this.now, this.now),
     ]);
     return { receipt, cancelled_pairings: Number(pending?.n ?? 0) };
   }
@@ -1475,7 +1538,9 @@ export class App {
       const order = JSON.parse(String(m.order_text)) as Row;
       for (const d of App.orderDevices(order)) {
         if (d.id === caller.id && d.sign_pub === caller.sign_pub) {
-          return { o: m.order_text, s: m.order_sig, gkp: m.gkp, pwp: m.pwp, committed: JSON.parse(String(m.receipt_final)) };
+          // pwp is '' in the row of an order that carried only pwp2 (the column predates pwp2)
+          return { o: m.order_text, s: m.order_sig, gkp: m.gkp, pwp: m.pwp === '' ? null : m.pwp, pwp2: m.pwp2 ?? null,
+            committed: JSON.parse(String(m.receipt_final)) };
         }
       }
     }
@@ -1551,9 +1616,9 @@ export class App {
       this.db.prepare("INSERT INTO sync_groups (id, epoch, kdf, created, state) VALUES (?, ?, ?, ?, 'importing')")
         .bind(gid, order.epoch, phpJson(order.kdf), this.now),
       ...(await this.insertOrderDevices(gid, devs, retired, false)),
-      this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, state, expires, receipt_prepared, created, updated)
-                       VALUES (?, 'in', ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
-        .bind(h, gid, w.o, w.s, w.gkp, w.pwp, Number(order.expires), phpJson(receipt), this.now, this.now),
+      this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
+                       VALUES (?, 'in', ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
+        .bind(h, gid, w.o, w.s, w.gkp, w.pwp ?? '', w.pwp2, Number(order.expires), phpJson(receipt), this.now, this.now),
     );
     await this.db.batch(stmts);
     return { receipt };
@@ -1576,13 +1641,13 @@ export class App {
       return {
         id: d.id, sign_pub: d.sign_pub, dh_pub: d.dh_pub, name: field(d, 'name'), status: d.status, view_only: d.view_only ? 1 : 0,
         approved_by: field(d, 'approved_by'), approval: field(d, 'approval'), replaced_by: field(d, 'replaced_by'), created: d.created,
-        needs_resync: needs, resync_since: needs === 1 ? this.now : null,
+        dh_sig: field(d, 'dh_sig'), needs_resync: needs, resync_since: needs === 1 ? this.now : null,
       };
     });
     const ret = rows.filter((r) => (toRetired as Set<string>).has(String(r.id)));
     const live = rows.filter((r) => !(toRetired as Set<string>).has(String(r.id)));
     const cols = (names: string[]) => names.map((n) => `json_extract(value, '$.${n}')`).join(', ');
-    const common = ['sign_pub', 'dh_pub', 'name', 'status', 'view_only', 'approved_by', 'approval', 'replaced_by', 'created'];
+    const common = ['sign_pub', 'dh_pub', 'name', 'status', 'view_only', 'approved_by', 'approval', 'replaced_by', 'created', 'dh_sig'];
     const out: D1PreparedStatement[] = [];
     if (ret.length > 0) {
       out.push(this.db.prepare(`REPLACE INTO retired_devices (id, group_id, ${common.join(', ')})
@@ -1702,19 +1767,21 @@ export class App {
     const name = field(input, 'name') !== null ? this.str(input, 'name', B64U_NAME) : null;
     const approval = this.str(input, 'approval', B64U);
     const proof = this.str(input, 'proof', B64U);
+    const dhSig = this.optDhSig(input); // by the new key over the new id (§6)
     const nw = await deviceIdOf(pub);
     const vo = Number(old.view_only) === 1 ? '1' : '0';
     if (!(await verify(String(old.sign_pub), 'mmcc v1 approve\n' + gid + '\n' + nw + '\n' + vo, approval))) {
       throw new HttpError(400, 'bad_approval');
     }
     if (!(await verify(pub, 'mmcc v1 rotate\n' + gid + '\n' + old.id + '\n' + nw, proof))) throw new HttpError(400, 'bad_signature', 'proof');
+    await requireDhSig(dhSig, gid, nw, pub, dh);
     if ((await this.one('SELECT id FROM devices WHERE id = ? UNION ALL SELECT id FROM retired_devices WHERE id = ?', nw, nw)) !== null) {
       throw new HttpError(409, 'device_exists');
     }
     await this.db.batch([
-      this.db.prepare(`INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created)
-                       VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?)`)
-        .bind(nw, gid, pub, dh, name, Number(old.view_only), old.id, approval, Number(old.needs_resync), old.resync_since, this.now),
+      this.db.prepare(`INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created, dh_sig)
+                       VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(nw, gid, pub, dh, name, Number(old.view_only), old.id, approval, Number(old.needs_resync), old.resync_since, this.now, dhSig),
       this.db.prepare("UPDATE devices SET status = 'rotated', replaced_by = ?, rotate_request = NULL WHERE id = ?").bind(nw, old.id),
       this.db.prepare('UPDATE deliveries SET device_id = ? WHERE device_id = ? AND acked IS NULL').bind(nw, old.id),
       this.db.prepare('DELETE FROM deliveries WHERE device_id = ?').bind(old.id),

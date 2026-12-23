@@ -63,7 +63,9 @@ trait Move
     {
         $k = $this->moveKey();
         $out = ['version' => self::VERSION, 'url' => $this->publicUrl(), 'sign_pub' => $k[1] ?? null, 'move' => $k !== null,
-            'device_kind' => true]; // PUT /v1/devices/self/kind and "kind"/"holds_all" in GET /v1/devices
+            'device_kind' => true, // PUT /v1/devices/self/kind and "kind"/"holds_all" in GET /v1/devices
+            'dh_sig' => true,      // "dh_sig" kept and checked on join, rotate and PUT /v1/devices/self/dh-sig (§6)
+            'move_pwp2' => true];  // move orders may carry pwp2 instead of (or with) pwp (§11.2)
         // Optional, informational: the server release (the VERSION file), which bin/update.php checks after a switch.
         $rel = trim((string) @file_get_contents(dirname(__DIR__) . '/VERSION'));
         if (preg_match('/^\d{1,6}\.\d{1,6}\.\d{1,6}$/D', $rel) === 1) {
@@ -105,8 +107,9 @@ trait Move
     // ---------------------------------------------------------------- orders
 
     /**
-     * Reads the wire form {"o","s","gkp","pwp"} and checks the order's shape and signature (not the servers).
-     * @return array{order:array,h:string,o:string,s:string,gkp:string,pwp:string}
+     * Reads the wire form {"o","s","gkp","pwp"?,"pwp2"?} (at least one of the two password proofs) and checks the
+     * order's shape and signature (not the servers).
+     * @return array{order:array,h:string,o:string,s:string,gkp:string,pwp:?string,pwp2:?string}
      */
     private function wireOrder(array $in): array
     {
@@ -116,7 +119,11 @@ trait Move
         }
         $s = $this->str($in, 's', self::B64U);
         $gkp = $this->str($in, 'gkp', self::B64U_PROOF);
-        $pwp = $this->str($in, 'pwp', self::B64U_PROOF);
+        $pwp = ($in['pwp'] ?? null) === null ? null : $this->str($in, 'pwp', self::B64U_PROOF);
+        $pwp2 = ($in['pwp2'] ?? null) === null ? null : $this->str($in, 'pwp2', self::B64U_PROOF);
+        if ($pwp === null && $pwp2 === null) {
+            throw new HttpError(400, 'bad_field', 'bad or missing field: pwp (or pwp2)');
+        }
         $order = json_decode($o, true);
         if (!is_array($order) || ($order['v'] ?? null) !== 1 || ($order['type'] ?? null) !== 'move') {
             throw new HttpError(400, 'bad_order');
@@ -159,7 +166,8 @@ trait Move
             $id = $this->str($d, 'id', self::HEX32);
             $this->str($d, 'sign_pub', self::B64U);
             $this->str($d, 'dh_pub', self::B64U);
-            foreach (['name' => self::B64U_NAME, 'approved_by' => self::HEX32, 'approval' => self::B64U, 'replaced_by' => self::HEX32] as $k => $pat) {
+            foreach (['name' => self::B64U_NAME, 'approved_by' => self::HEX32, 'approval' => self::B64U, 'replaced_by' => self::HEX32,
+                         'dh_sig' => self::B64U_SIG] as $k => $pat) {
                 if (($d[$k] ?? null) !== null) {
                     $this->str($d, $k, $pat);
                 }
@@ -180,7 +188,7 @@ trait Move
         if (!self::verify($signer['sign_pub'], "mmcc v1 move-order\n" . $o, $s)) {
             throw new HttpError(401, 'bad_signature');
         }
-        return ['order' => $order, 'h' => hash('sha256', $o), 'o' => $o, 's' => $s, 'gkp' => $gkp, 'pwp' => $pwp];
+        return ['order' => $order, 'h' => hash('sha256', $o), 'o' => $o, 's' => $s, 'gkp' => $gkp, 'pwp' => $pwp, 'pwp2' => $pwp2];
     }
 
     private static function sameKdf(array $stored, array $order): bool
@@ -227,6 +235,12 @@ trait Move
                 throw new HttpError(400, 'bad_chain', 'approval does not verify for ' . $d['id']);
             }
         }
+        // A listed dh_sig (§6) is the device's own signature over its key-exchange key.
+        foreach ($devs as $d) {
+            if (($d['dh_sig'] ?? null) !== null && !self::dhSigOk($group, $d['id'], $d['sign_pub'], $d['dh_pub'], $d['dh_sig'])) {
+                throw new HttpError(400, 'bad_chain', 'dh_sig does not verify for ' . $d['id']);
+            }
+        }
         if ($creators !== 1) {
             throw new HttpError(400, 'bad_chain', 'exactly one creator expected');
         }
@@ -235,10 +249,10 @@ trait Move
     /** A group's approved, revoked and rotated rows (devices and retired_devices), as the order lists them. */
     private function orderRows(string $gid): array
     {
-        $rows = $this->q("SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created FROM devices
+        $rows = $this->q("SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, dh_sig FROM devices
                           WHERE group_id = ? AND status IN ('approved', 'revoked', 'rotated')
                           UNION ALL
-                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created FROM retired_devices
+                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, dh_sig FROM retired_devices
                           WHERE group_id = ? ORDER BY created, id", [$gid, $gid])->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
             $r['view_only'] = (int) $r['view_only'] === 1;
@@ -247,12 +261,16 @@ trait Move
         return $rows;
     }
 
+    /** $a: this server's row, $b: the order's entry. An entry without "dh_sig" (an older app's order) skips that field. */
     private static function sameDevice(array $a, array $b): bool
     {
         foreach (['id', 'sign_pub', 'dh_pub', 'name', 'status', 'approved_by', 'approval', 'replaced_by'] as $k) {
             if (($a[$k] ?? null) !== ($b[$k] ?? null)) {
                 return false;
             }
+        }
+        if (array_key_exists('dh_sig', $b) && ($a['dh_sig'] ?? null) !== $b['dh_sig']) {
+            return false;
         }
         return $a['view_only'] === $b['view_only'] && (int) $a['created'] === (int) $b['created'];
     }
@@ -350,9 +368,9 @@ trait Move
             ->fetchAll(PDO::FETCH_COLUMN);
         $this->q("UPDATE pairings SET status = 'cancelled' WHERE group_id = ? AND status IN ('open', 'joined')", [$gid]);
         $this->q("DELETE FROM devices WHERE group_id = ? AND status = 'pending'", [$gid]);
-        $this->q('INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, state, expires, receipt_prepared, created, updated)
-                  VALUES (?, \'out\', ?, ?, ?, ?, ?, \'prepared\', ?, ?, ?, ?)',
-            [$w['h'], $gid, $w['o'], $w['s'], $w['gkp'], $w['pwp'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
+        $this->q('INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
+                  VALUES (?, \'out\', ?, ?, ?, ?, ?, ?, \'prepared\', ?, ?, ?, ?)',
+            [$w['h'], $gid, $w['o'], $w['s'], $w['gkp'], $w['pwp'] ?? '', $w['pwp2'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
         $this->db->commit();
         return ['receipt' => $receipt, 'cancelled_pairings' => count($pending)];
     }
@@ -514,8 +532,9 @@ trait Move
             $order = json_decode($m['order_text'], true);
             foreach ($order['devices'] as $d) {
                 if ($d['id'] === $p['device']['id'] && $d['sign_pub'] === $p['device']['sign_pub']) {
-                    return ['o' => $m['order_text'], 's' => $m['order_sig'], 'gkp' => $m['gkp'], 'pwp' => $m['pwp'],
-                        'committed' => json_decode($m['receipt_final'], true)];
+                    // pwp is '' in the row of an order that carried only pwp2 (the column predates pwp2)
+                    return ['o' => $m['order_text'], 's' => $m['order_sig'], 'gkp' => $m['gkp'], 'pwp' => $m['pwp'] === '' ? null : $m['pwp'],
+                        'pwp2' => $m['pwp2'], 'committed' => json_decode($m['receipt_final'], true)];
                 }
             }
         }
@@ -599,9 +618,9 @@ trait Move
         $this->q("INSERT INTO sync_groups (id, epoch, kdf, created, state) VALUES (?, ?, ?, ?, 'importing')",
             [$gid, $order['epoch'], json_encode($order['kdf'], JSON_UNESCAPED_SLASHES), $this->now]);
         $this->insertOrderDevices($gid, $order['devices'], $retired, false);
-        $this->q('INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, state, expires, receipt_prepared, created, updated)
-                  VALUES (?, \'in\', ?, ?, ?, ?, ?, \'prepared\', ?, ?, ?, ?)',
-            [$h, $gid, $w['o'], $w['s'], $w['gkp'], $w['pwp'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
+        $this->q('INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
+                  VALUES (?, \'in\', ?, ?, ?, ?, ?, ?, \'prepared\', ?, ?, ?, ?)',
+            [$h, $gid, $w['o'], $w['s'], $w['gkp'], $w['pwp'] ?? '', $w['pwp2'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
         $this->db->commit();
         return ['receipt' => $receipt];
     }
@@ -614,18 +633,18 @@ trait Move
     {
         foreach ($devs as $d) {
             $args = [$d['id'], $gid, $d['sign_pub'], $d['dh_pub'], $d['name'] ?? null, $d['status'], $d['view_only'] ? 1 : 0,
-                $d['approved_by'] ?? null, $d['approval'] ?? null, $d['replaced_by'] ?? null, $d['created']];
+                $d['approved_by'] ?? null, $d['approval'] ?? null, $d['replaced_by'] ?? null, $d['created'], $d['dh_sig'] ?? null];
             $toRetired = $retired === true
                 ? ($d['status'] !== 'approved' && $this->one('SELECT id FROM devices WHERE id = ?', [$d['id']]) !== null)
                 : isset($retired[$d['id']]);
             if ($toRetired) {
-                $this->q('REPLACE INTO retired_devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', $args);
+                $this->q('REPLACE INTO retired_devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, dh_sig)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', $args);
                 continue;
             }
             $needs = $resync && $d['status'] === 'approved' ? 1 : 0;
-            $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, needs_resync, resync_since)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', array_merge($args, [$needs, $needs === 1 ? $this->now : null]));
+            $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created, dh_sig, needs_resync, resync_since)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', array_merge($args, [$needs, $needs === 1 ? $this->now : null]));
         }
     }
 
@@ -756,6 +775,7 @@ trait Move
         $name = ($in['name'] ?? null) !== null ? $this->str($in, 'name', self::B64U_NAME) : null;
         $approval = $this->str($in, 'approval', self::B64U);
         $proof = $this->str($in, 'proof', self::B64U);
+        $dhSig = $this->optDhSig($in); // by the new key over the new id (§6)
         $new = self::deviceIdOf($pub);
         $vo = (int) $old['view_only'] === 1 ? '1' : '0';
         if (!self::verify($old['sign_pub'], "mmcc v1 approve\n" . $gid . "\n" . $new . "\n" . $vo, $approval)) {
@@ -764,14 +784,15 @@ trait Move
         if (!self::verify($pub, "mmcc v1 rotate\n" . $gid . "\n" . $old['id'] . "\n" . $new, $proof)) {
             throw new HttpError(400, 'bad_signature', 'proof');
         }
+        self::requireDhSig($dhSig, $gid, $new, $pub, $dh);
         if ($this->one('SELECT id FROM devices WHERE id = ?', [$new]) !== null
             || $this->one('SELECT id FROM retired_devices WHERE id = ?', [$new]) !== null) {
             throw new HttpError(409, 'device_exists');
         }
         $this->db->beginTransaction();
-        $this->q("INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created)
-                  VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?)",
-            [$new, $gid, $pub, $dh, $name, (int) $old['view_only'], $old['id'], $approval, (int) $old['needs_resync'], $old['resync_since'], $this->now]);
+        $this->q("INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, needs_resync, resync_since, created, dh_sig)
+                  VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ?)",
+            [$new, $gid, $pub, $dh, $name, (int) $old['view_only'], $old['id'], $approval, (int) $old['needs_resync'], $old['resync_since'], $this->now, $dhSig]);
         $this->q("UPDATE devices SET status = 'rotated', replaced_by = ?, rotate_request = NULL WHERE id = ?", [$new, $old['id']]);
         $this->q('UPDATE deliveries SET device_id = ? WHERE device_id = ? AND acked IS NULL', [$new, $old['id']]);
         $this->q('DELETE FROM deliveries WHERE device_id = ?', [$old['id']]);

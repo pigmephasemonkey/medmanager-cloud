@@ -245,6 +245,8 @@ final class App
                 return $this->deviceResynced();
             case $m === 'PUT' && $r === 'devices/self/kind':
                 return $this->deviceKind($this->json($body));
+            case $m === 'PUT' && $r === 'devices/self/dh-sig':
+                return $this->deviceDhSig($this->json($body));
             case $m === 'POST' && preg_match('#^devices/([0-9a-f]{32})/revoke$#', $r, $mm) === 1:
                 return $this->deviceRevoke($mm[1]);
             case $m === 'POST' && $r === 'packets':
@@ -308,8 +310,10 @@ final class App
     private const B64U = '/^[A-Za-z0-9_-]+$/D';
     /** A sealed device name (§7.3): the same limit as PUT /v1/devices/self, wherever a name is stored. */
     private const B64U_NAME = '/^[A-Za-z0-9_-]{1,2000}$/D';
-    /** A move proof (gkp, pwp): b64url of 32 bytes. */
+    /** A move proof (gkp, pwp, pwp2): b64url of 32 bytes. */
     private const B64U_PROOF = '/^[A-Za-z0-9_-]{1,100}$/D';
+    /** A device's signature over its key-exchange key (dh_sig, §6): DER ECDSA P-256 (at most 72 bytes), base64url. */
+    private const B64U_SIG = '/^[A-Za-z0-9_-]{1,200}$/D';
 
     public static function b64u(string $bin): string
     {
@@ -350,6 +354,36 @@ final class App
     {
         $sig = self::unb64u($sigB64u);
         return openssl_verify($message, $sig, self::pem($spkiB64u), OPENSSL_ALGO_SHA256) === 1;
+    }
+
+    /** The text a device signs to bind its key-exchange key to its signing key (dh_sig, PROTOCOL.md §6). */
+    public static function dhSigText(string $group, string $id, string $dhPub): string
+    {
+        return "mmcc v1 dh-key\n" . $group . "\n" . $id . "\n" . $dhPub;
+    }
+
+    /** True when $sig is $signPub's signature over the dh-key text; a signature that doesn't decode is false. */
+    public static function dhSigOk(string $group, string $id, string $signPub, string $dhPub, string $sig): bool
+    {
+        try {
+            return self::verify($signPub, self::dhSigText($group, $id, $dhPub), $sig);
+        } catch (HttpError) {
+            return false;
+        }
+    }
+
+    /** The optional "dh_sig" of a device object or request body: null when absent or null, else 400 bad_field if malformed. */
+    private function optDhSig(array $a): ?string
+    {
+        return ($a['dh_sig'] ?? null) === null ? null : $this->str($a, 'dh_sig', self::B64U_SIG);
+    }
+
+    /** 400 bad_signature when a given dh_sig doesn't verify for this device (join, rotate, group create). */
+    private static function requireDhSig(?string $sig, string $group, string $id, string $signPub, string $dhPub): void
+    {
+        if ($sig !== null && !self::dhSigOk($group, $id, $signPub, $dhPub, $sig)) {
+            throw new HttpError(400, 'bad_signature', 'dh_sig does not verify');
+        }
     }
 
     /** Signed request: {"p": payload-json-string, "s": sig}. Key = payload.device.sign_pub. */
@@ -542,6 +576,8 @@ final class App
         $dh = $this->str($dev, 'dh_pub', self::B64U);
         self::pem($dh);
         $name = isset($dev['name']) ? $this->str($dev, 'name', self::B64U_NAME) : null;
+        $dhSig = $this->optDhSig($dev);
+        self::requireDhSig($dhSig, $gid, $did, $dev['sign_pub'], $dh);
         if ($this->one('SELECT id FROM sync_groups WHERE id = ?', [$gid]) !== null
             || $this->one('SELECT id FROM devices WHERE id = ?', [$did]) !== null) {
             throw new HttpError(409, 'exists');
@@ -550,8 +586,8 @@ final class App
         $this->db->beginTransaction();
         $this->q('INSERT INTO sync_groups (id, epoch, kdf, created) VALUES (?, 1, ?, ?)',
             [$gid, json_encode(['alg' => 'pbkdf2-sha256', 'iter' => $iter, 'salt' => $salt]), $this->now]);
-        $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, created) VALUES (?, ?, ?, ?, ?, \'approved\', 0, ?)',
-            [$did, $gid, $dev['sign_pub'], $dh, $name, $this->now]);
+        $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, name, status, view_only, created, dh_sig) VALUES (?, ?, ?, ?, ?, \'approved\', 0, ?, ?)',
+            [$did, $gid, $dev['sign_pub'], $dh, $name, $this->now, $dhSig]);
         $this->db->commit();
         return ['group' => $gid, 'epoch' => 1];
     }
@@ -603,6 +639,7 @@ final class App
         $dev = $p['device'];
         $dh = $this->str($dev, 'dh_pub', self::B64U);
         self::pem($dh);
+        $dhSig = $this->optDhSig($dev);
         // Every try counts before the lookup (so parallel guesses can't pass the limit); a right code gives its try
         // back, so the limit stays "5 failed joins per address in 10 minutes".
         $this->rateLimit($key, 5, 600000);
@@ -611,6 +648,7 @@ final class App
             throw new HttpError(404, 'no_pairing');
         }
         $this->q('UPDATE rate_limits SET count = count - 1 WHERE k = ? AND count > 0', [$key]);
+        self::requireDhSig($dhSig, $row['group_id'], $dev['id'], $dev['sign_pub'], $dh);
         $existing = $this->one('SELECT status FROM devices WHERE id = ?', [$dev['id']]);
         if ($existing !== null) {
             throw new HttpError(409, 'device_exists');
@@ -621,8 +659,8 @@ final class App
             throw new HttpError(404, 'no_pairing');
         }
         try {
-            $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created) VALUES (?, ?, ?, ?, \'pending\', ?, ?)',
-                [$dev['id'], $row['group_id'], $dev['sign_pub'], $dh, (int) $row['view_only'], $this->now]);
+            $this->q('INSERT INTO devices (id, group_id, sign_pub, dh_pub, status, view_only, created, dh_sig) VALUES (?, ?, ?, ?, \'pending\', ?, ?, ?)',
+                [$dev['id'], $row['group_id'], $dev['sign_pub'], $dh, (int) $row['view_only'], $this->now, $dhSig]);
         } catch (\PDOException $e) {
             if (!self::isDuplicate($e)) {
                 throw $e;
@@ -735,10 +773,10 @@ final class App
     private function deviceList(): array
     {
         $gid = $this->device['group_id'];
-        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, kind, holds_all, rotate_request
+        $rows = $this->q('SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, needs_resync, resync_since, created, last_seen, kind, holds_all, dh_sig, rotate_request
                           FROM devices WHERE group_id = ? AND status <> \'pending\'
                           UNION ALL
-                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL, NULL, NULL
+                          SELECT id, sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, 0, NULL, created, NULL, NULL, NULL, dh_sig, NULL
                           FROM retired_devices WHERE group_id = ? ORDER BY created, id',
             [$gid, $gid])->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
@@ -778,6 +816,25 @@ final class App
             throw new HttpError(400, 'bad_field', 'name');
         }
         $this->q('UPDATE devices SET name = ? WHERE id = ?', [$name, $this->device['id']]);
+        return ['ok' => true];
+    }
+
+    /**
+     * PUT /v1/devices/self/dh-sig (PROTOCOL.md §6, "Signed key-exchange keys"): a device that joined before servers
+     * kept dh_sig signs its own key-exchange key. Checked against the row's own keys and group; no write when unchanged.
+     * Frozen like rotation while the group moves (the order already lists the device rows).
+     */
+    private function deviceDhSig(array $in): array
+    {
+        $this->requireNotMoving();
+        $sig = $this->str($in, 'dh_sig', self::B64U_SIG);
+        $d = $this->device;
+        if (!self::dhSigOk($d['group_id'], $d['id'], $d['sign_pub'], $d['dh_pub'], $sig)) {
+            throw new HttpError(400, 'bad_signature', 'dh_sig does not verify');
+        }
+        if ($d['dh_sig'] !== $sig) {
+            $this->q('UPDATE devices SET dh_sig = ? WHERE id = ?', [$sig, $d['id']]);
+        }
         return ['ok' => true];
     }
 

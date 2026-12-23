@@ -144,6 +144,16 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
       `ALTER TABLE devices ADD COLUMN holds_all INTEGER NULL`,
     ],
   },
+  {
+    // A device's signature over its own key-exchange key (§6) and the second move proof pwp2 (§11.2). Same as
+    // ../../migrations/005_dh_sig_pwp2.sql (moves.pwp stays NOT NULL there; an order with only pwp2 stores '').
+    name: '005_dh_sig_pwp2',
+    statements: [
+      `ALTER TABLE devices ADD COLUMN dh_sig TEXT NULL`,
+      `ALTER TABLE retired_devices ADD COLUMN dh_sig TEXT NULL`,
+      `ALTER TABLE moves ADD COLUMN pwp2 TEXT NULL`,
+    ],
+  },
 ];
 
 let migrated = false;

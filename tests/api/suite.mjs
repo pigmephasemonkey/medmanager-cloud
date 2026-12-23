@@ -208,7 +208,7 @@ await pair(a, v, true, group);
   check(byId[a.id].name === 'QUJD' && byId[b.id].name === null && byId[v.id].view_only === true && byId[b.id].approved_by === a.id, 'device fields');
   check(typeof byId[b.id].created === 'number' && typeof byId[b.id].resync_since === 'number' && byId[a.id].resync_since === null, 'device number fields');
   const keys = Object.keys(r.devices[0]).join(',');
-  check(keys === 'id,sign_pub,dh_pub,name,status,view_only,approved_by,approval,replaced_by,needs_resync,resync_since,created,last_seen,kind,holds_all', 'device keys ' + keys);
+  check(keys === 'id,sign_pub,dh_pub,name,status,view_only,approved_by,approval,replaced_by,needs_resync,resync_since,created,last_seen,kind,holds_all,dh_sig', 'device keys ' + keys);
   check((await call('POST', '/v1/pairing', { code_hash: sha256('x') }, v))[1].error === 'view_only', 'view-only cannot start pairing');
 }
 

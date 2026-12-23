@@ -107,9 +107,10 @@ trait Move
     // ---------------------------------------------------------------- orders
 
     /**
-     * Reads the wire form {"o","s","gkp","pwp"?,"pwp2"?} (at least one of the two password proofs) and checks the
-     * order's shape and signature (not the servers).
-     * @return array{order:array,h:string,o:string,s:string,gkp:string,pwp:?string,pwp2:?string}
+     * Reads the wire form {"o","s","gkp","pwp2"} and checks the order's shape and signature (not the servers). The first
+     * password proof pwp is removed (PROTOCOL.md §11.2): an order that still carries it is refused, so no server stores
+     * an offline password check again.
+     * @return array{order:array,h:string,o:string,s:string,gkp:string,pwp2:string}
      */
     private function wireOrder(array $in): array
     {
@@ -119,11 +120,10 @@ trait Move
         }
         $s = $this->str($in, 's', self::B64U);
         $gkp = $this->str($in, 'gkp', self::B64U_PROOF);
-        $pwp = ($in['pwp'] ?? null) === null ? null : $this->str($in, 'pwp', self::B64U_PROOF);
-        $pwp2 = ($in['pwp2'] ?? null) === null ? null : $this->str($in, 'pwp2', self::B64U_PROOF);
-        if ($pwp === null && $pwp2 === null) {
-            throw new HttpError(400, 'bad_field', 'bad or missing field: pwp (or pwp2)');
+        if (($in['pwp'] ?? null) !== null) {
+            throw new HttpError(400, 'bad_field', 'pwp is no longer accepted');
         }
+        $pwp2 = $this->str($in, 'pwp2', self::B64U_PROOF);
         $order = json_decode($o, true);
         if (!is_array($order) || ($order['v'] ?? null) !== 1 || ($order['type'] ?? null) !== 'move') {
             throw new HttpError(400, 'bad_order');
@@ -188,7 +188,7 @@ trait Move
         if (!self::verify($signer['sign_pub'], "mmcc v1 move-order\n" . $o, $s)) {
             throw new HttpError(401, 'bad_signature');
         }
-        return ['order' => $order, 'h' => hash('sha256', $o), 'o' => $o, 's' => $s, 'gkp' => $gkp, 'pwp' => $pwp, 'pwp2' => $pwp2];
+        return ['order' => $order, 'h' => hash('sha256', $o), 'o' => $o, 's' => $s, 'gkp' => $gkp, 'pwp2' => $pwp2];
     }
 
     private static function sameKdf(array $stored, array $order): bool
@@ -370,7 +370,7 @@ trait Move
         $this->q("DELETE FROM devices WHERE group_id = ? AND status = 'pending'", [$gid]);
         $this->q('INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
                   VALUES (?, \'out\', ?, ?, ?, ?, ?, ?, \'prepared\', ?, ?, ?, ?)',
-            [$w['h'], $gid, $w['o'], $w['s'], $w['gkp'], $w['pwp'] ?? '', $w['pwp2'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
+            [$w['h'], $gid, $w['o'], $w['s'], $w['gkp'], '', $w['pwp2'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
         $this->db->commit();
         return ['receipt' => $receipt, 'cancelled_pairings' => count($pending)];
     }
@@ -532,8 +532,9 @@ trait Move
             $order = json_decode($m['order_text'], true);
             foreach ($order['devices'] as $d) {
                 if ($d['id'] === $p['device']['id'] && $d['sign_pub'] === $p['device']['sign_pub']) {
-                    // pwp is '' in the row of an order that carried only pwp2 (the column predates pwp2)
-                    return ['o' => $m['order_text'], 's' => $m['order_sig'], 'gkp' => $m['gkp'], 'pwp' => $m['pwp'] === '' ? null : $m['pwp'],
+                    // never pwp (removed, §11.2; the column only keeps '' for the previous release). pwp2 is null for an
+                    // order an older app made before migration 006.
+                    return ['o' => $m['order_text'], 's' => $m['order_sig'], 'gkp' => $m['gkp'],
                         'pwp2' => $m['pwp2'], 'committed' => json_decode($m['receipt_final'], true)];
                 }
             }
@@ -620,7 +621,7 @@ trait Move
         $this->insertOrderDevices($gid, $order['devices'], $retired, false);
         $this->q('INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
                   VALUES (?, \'in\', ?, ?, ?, ?, ?, ?, \'prepared\', ?, ?, ?, ?)',
-            [$h, $gid, $w['o'], $w['s'], $w['gkp'], $w['pwp'] ?? '', $w['pwp2'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
+            [$h, $gid, $w['o'], $w['s'], $w['gkp'], '', $w['pwp2'], $order['expires'], json_encode($receipt, JSON_UNESCAPED_SLASHES), $this->now, $this->now]);
         $this->db->commit();
         return ['receipt' => $receipt];
     }

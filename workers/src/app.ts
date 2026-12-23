@@ -1194,17 +1194,17 @@ export class App {
   }
 
   /**
-   * Reads the wire form {"o","s","gkp","pwp"?,"pwp2"?} (at least one of the two password proofs) and checks the
-   * order's shape and signature (not the servers).
+   * Reads the wire form {"o","s","gkp","pwp2"} and checks the order's shape and signature (not the servers). The first
+   * password proof pwp is removed (PROTOCOL.md §11.2): an order that still carries it is refused, so no server stores
+   * an offline password check again.
    */
-  private async wireOrder(input: Json): Promise<{ order: Row; h: string; o: string; s: string; gkp: string; pwp: string | null; pwp2: string | null }> {
+  private async wireOrder(input: Json): Promise<{ order: Row; h: string; o: string; s: string; gkp: string; pwp2: string }> {
     const o = this.str(input, 'o', OBJ);
     if (byteLength(o) > 1000000) throw new HttpError(413, 'too_large');
     const s = this.str(input, 's', B64U);
     const gkp = this.str(input, 'gkp', B64U_PROOF);
-    const pwp = field(input, 'pwp') === null ? null : this.str(input, 'pwp', B64U_PROOF);
-    const pwp2 = field(input, 'pwp2') === null ? null : this.str(input, 'pwp2', B64U_PROOF);
-    if (pwp === null && pwp2 === null) throw new HttpError(400, 'bad_field', 'bad or missing field: pwp (or pwp2)');
+    if (field(input, 'pwp') !== null) throw new HttpError(400, 'bad_field', 'pwp is no longer accepted');
+    const pwp2 = this.str(input, 'pwp2', B64U_PROOF);
     let order: unknown = null;
     try {
       order = JSON.parse(o);
@@ -1260,7 +1260,7 @@ export class App {
       throw new HttpError(403, 'not_writer', 'by must be an approved writer in the order');
     }
     if (!(await verify(String(signer.sign_pub), 'mmcc v1 move-order\n' + o, s))) throw new HttpError(401, 'bad_signature');
-    return { order: ord, h: await sha256Hex(o), o, s, gkp, pwp, pwp2 };
+    return { order: ord, h: await sha256Hex(o), o, s, gkp, pwp2 };
   }
 
   private static sameKdf(stored: unknown, order: Row): boolean {
@@ -1415,7 +1415,7 @@ export class App {
       this.db.prepare("DELETE FROM devices WHERE group_id = ? AND status = 'pending'").bind(gid),
       this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
                        VALUES (?, 'out', ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
-        .bind(w.h, gid, w.o, w.s, w.gkp, w.pwp ?? '', w.pwp2, Number(order.expires), phpJson(receipt), this.now, this.now),
+        .bind(w.h, gid, w.o, w.s, w.gkp, '', w.pwp2, Number(order.expires), phpJson(receipt), this.now, this.now),
     ]);
     return { receipt, cancelled_pairings: Number(pending?.n ?? 0) };
   }
@@ -1538,8 +1538,9 @@ export class App {
       const order = JSON.parse(String(m.order_text)) as Row;
       for (const d of App.orderDevices(order)) {
         if (d.id === caller.id && d.sign_pub === caller.sign_pub) {
-          // pwp is '' in the row of an order that carried only pwp2 (the column predates pwp2)
-          return { o: m.order_text, s: m.order_sig, gkp: m.gkp, pwp: m.pwp === '' ? null : m.pwp, pwp2: m.pwp2 ?? null,
+          // never pwp (removed, §11.2; the column only keeps '' for the previous release). pwp2 is null for an
+          // order an older app made before migration 006.
+          return { o: m.order_text, s: m.order_sig, gkp: m.gkp, pwp2: m.pwp2 ?? null,
             committed: JSON.parse(String(m.receipt_final)) };
         }
       }
@@ -1618,7 +1619,7 @@ export class App {
       ...(await this.insertOrderDevices(gid, devs, retired, false)),
       this.db.prepare(`INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, receipt_prepared, created, updated)
                        VALUES (?, 'in', ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?)`)
-        .bind(h, gid, w.o, w.s, w.gkp, w.pwp ?? '', w.pwp2, Number(order.expires), phpJson(receipt), this.now, this.now),
+        .bind(h, gid, w.o, w.s, w.gkp, '', w.pwp2, Number(order.expires), phpJson(receipt), this.now, this.now),
     );
     await this.db.batch(stmts);
     return { receipt };

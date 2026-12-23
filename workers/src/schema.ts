@@ -154,6 +154,14 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
       `ALTER TABLE moves ADD COLUMN pwp2 TEXT NULL`,
     ],
   },
+  {
+    // The first move proof pwp is removed (PROTOCOL.md §11.2): clear every stored one. The column stays (NOT NULL, ''
+    // from now on) for the previous release. Re-runnable. Same as ../../migrations/006_clear_pwp.sql.
+    name: '006_clear_pwp',
+    statements: [
+      `UPDATE moves SET pwp = '' WHERE pwp <> ''`,
+    ],
+  },
 ];
 
 let migrated = false;

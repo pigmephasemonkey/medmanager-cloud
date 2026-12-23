@@ -157,7 +157,7 @@ async function makeOrder(g, by, { at = now, from = OLD, to = NEW, edit = null } 
 function wire(order, by) {
   const o = j(order);
   const h = sha256(o);
-  return { h, order, w: { o, s: by.sig('mmcc v1 move-order\n' + o), gkp: proof(GK, h), pwp: proof(PK, h) } };
+  return { h, order, w: { o, s: by.sig('mmcc v1 move-order\n' + o), gkp: proof(GK, h), pwp2: proof(PK, h) } };
 }
 
 function receiptOk(rec, base, h, phase) {
@@ -245,7 +245,7 @@ async function fullGroup() {
     const order = { ...structuredClone(m.order), nonce: b64u(randomBytes(16)) };
     edit(order);
     const o = j(order);
-    return call(NEW, 'POST', '/v1/move/prepare-in', { o, s: signer.sig('mmcc v1 move-order\n' + o), gkp: 'AA', pwp: 'AA' }, null, now, freshIp());
+    return call(NEW, 'POST', '/v1/move/prepare-in', { o, s: signer.sig('mmcc v1 move-order\n' + o), gkp: 'AA', pwp2: 'AA' }, null, now, freshIp());
   };
   err(await bad((o) => (o.to = { ...o.to, url: 'https://elsewhere.example' })), 'wrong_server', 'prepare-in: to must be this server');
   err(await bad((o) => (o.to = { ...o.to, sign_pub: info[OLD].sign_pub })), 'wrong_server', 'prepare-in: to key must be this server');
@@ -328,7 +328,7 @@ async function fullGroup() {
   check((await call(OLD, 'POST', '/v1/auth/challenge', { device: g.d.id }))[0] === 410, 'also for a revoked device in the order');
   err(await call(OLD, 'POST', '/v1/backup/fetch', { group: g.group, token: g.backupToken }, null, now, freshIp()), 'no_backup', 'old backup deleted');
   const [lks, lk] = await signed(OLD, g.c, '/v1/move/lookup', { group: g.group }, now, freshIp());
-  check(lks === 200 && lk.o === m.w.o && lk.s === m.w.s && lk.gkp === m.w.gkp && lk.pwp === m.w.pwp && lk.committed?.r === cout.receipt.r, 'lookup by a device in the order ' + j(lk).slice(0, 200));
+  check(lks === 200 && lk.o === m.w.o && lk.s === m.w.s && lk.gkp === m.w.gkp && lk.pwp2 === m.w.pwp2 && !('pwp' in lk) && lk.committed?.r === cout.receipt.r, 'lookup by a device in the order ' + j(lk).slice(0, 200));
   err(await signed(OLD, new Dev(), '/v1/move/lookup', { group: g.group }, now, freshIp()), 'no_move', 'lookup by a stranger');
   err(await signed(OLD, g.c, '/v1/move/lookup', { group: g.group, device: { sign_pub: g.b.signPub, id: g.b.id } }, now, freshIp()), 'bad_signature', 'lookup must be signed by that device');
   check((await call(OLD, 'POST', '/v1/move/abort-out', { order: m.h }, g.a))[0] === 401, 'abort after commit: no token any more');
@@ -479,7 +479,7 @@ async function fullGroup() {
 {
   const ip = freshIp();
   let last = 0;
-  for (let i = 0; i < 11; i++) last = (await call(NEW, 'POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp: 'AA' }, null, now, ip))[0];
+  for (let i = 0; i < 11; i++) last = (await call(NEW, 'POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp2: 'AA' }, null, now, ip))[0];
   check(last === 429, 'prepare-in rate limited per IP');
 }
 

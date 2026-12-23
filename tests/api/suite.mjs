@@ -151,7 +151,7 @@ async function pair(approver, nw, viewOnly, group, ip = IP) {
   // "release" is informational: both servers report the repository's VERSION file (yyyy.Mdd.N since 2026.1220.1).
   const release = readFileSync(new URL('../../VERSION', import.meta.url), 'utf8').trim();
   check(si.release === release, `server info release ${JSON.stringify(si)}, expected ${release}`);
-  const [mst, mr] = await call('POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp: 'AA' });
+  const [mst, mr] = await call('POST', '/v1/move/prepare-in', { o: '{}', s: 'AA', gkp: 'AA', pwp2: 'AA' });
   check(mst === 501 && mr.error === 'move_unsupported', 'move endpoints need a move key ' + JSON.stringify(mr));
 }
 

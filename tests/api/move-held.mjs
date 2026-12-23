@@ -1,5 +1,6 @@
 // Shared HTTP tests for moves made by newer apps (PROTOCOL.md §11.2): orders that list each device's dh_sig (§6) and
-// carry the second move proof pwp2, with or without the first one (pwp). move.mjs, unchanged, is the older apps' test.
+// carry the move proof pwp2. The first proof pwp is removed: an order that carries it is refused. move.mjs is the
+// general move test (orders without dh_sig fields).
 //   MMCC_OLD_URL=http://127.0.0.1:8081 MMCC_NEW_URL=http://127.0.0.1:8082 node tests/api/move-held.mjs
 // Same servers as move.mjs; run-move.sh runs both for every pair.
 import { createHash, createHmac, hkdfSync, createPublicKey, generateKeyPairSync, randomBytes, randomInt, sign, verify } from 'node:crypto';
@@ -194,7 +195,9 @@ const sigsOf = (list) => Object.fromEntries(list.devices.map((d) => [d.id, d.dh_
   err(await bad((o) => (o.devices.find((x) => x.id === b.id).dh_sig = dhSig(b, hex(16)))), 'bad_chain', 'prepare-in: a dh_sig for another group');
   err(await bad((o) => (o.devices.find((x) => x.id === c.id).dh_sig = 'AAAA')), 'bad_chain', 'prepare-in: a dh_sig that is no signature');
   err(await bad((o) => (o.devices.find((x) => x.id === b.id).dh_sig = 'no good!')), 'bad_field', 'prepare-in: a malformed dh_sig');
-  err(await bad(() => {}, { pwp2: null }), 'bad_field', 'prepare-in: pwp or pwp2 required');
+  err(await bad(() => {}, { pwp2: null }), 'bad_field', 'prepare-in: pwp2 required');
+  const [rst2, rr2] = await bad(() => {}, { pwp: 'A'.repeat(43) });
+  check(rst2 === 400 && rr2.error === 'bad_field' && /pwp is no longer accepted/.test(rr2.message ?? ''), 'prepare-in: pwp (removed) refused ' + j(rr2));
   err(await bad(() => {}, { pwp2: 'x!' }), 'bad_field', 'prepare-in: malformed pwp2');
   err(await bad(() => {}, { pwp2: 'A'.repeat(101) }), 'bad_field', 'prepare-in: pwp2 too long');
 
@@ -215,7 +218,7 @@ const sigsOf = (list) => Object.fromEntries(list.devices.map((d) => [d.id, d.dh_
   const [cst, cout] = await call(OLD, 'POST', '/v1/move/commit-out', { order: m.h, peer: pin.receipt }, g.a);
   check(cst === 200 && receiptOk(cout.receipt, OLD, m.h, 'committed-out'), 'commit-out ' + j(cout));
   const [lks, lk] = await signed(OLD, c, '/v1/move/lookup', { group: g.group });
-  check(lks === 200 && lk.o === m.w.o && lk.gkp === m.w.gkp && lk.pwp === null && lk.pwp2 === m.w.pwp2, 'lookup: pwp null, pwp2 stored ' + j({ pwp: lk.pwp, pwp2: lk.pwp2 }));
+  check(lks === 200 && lk.o === m.w.o && lk.gkp === m.w.gkp && !('pwp' in lk) && lk.pwp2 === m.w.pwp2, 'lookup: no pwp, pwp2 stored ' + j({ pwp: lk.pwp, pwp2: lk.pwp2 }));
   const [ast, act] = await call(NEW, 'POST', '/v1/move/activate-in', { order: m.h, peer: cout.receipt });
   check(ast === 200 && receiptOk(act.receipt, NEW, m.h, 'activated-in'), 'activate-in ' + j(act));
 
@@ -231,35 +234,47 @@ const sigsOf = (list) => Object.fromEntries(list.devices.map((d) => [d.id, d.dh_
   check(typeof sigsOf(nl2)[c.id] === 'string' && nl2.rev !== nl.rev, 'c listed with its dh_sig, rev changed');
 }
 
-// ---- both proofs: both stored and returned
+// ---- pwp (removed) is refused by both servers, with or without pwp2; nothing is stored, and the same order without it
+// goes through
 {
   const g = await newGroup(OLD, new Dev());
   const b = new Dev();
   await pair(OLD, g, g.a, b);
   const m = await makeOrder(g, g.a, { proofs: 'both' });
-  const [, pin] = await call(NEW, 'POST', '/v1/move/prepare-in', m.w, null, now, freshIp());
-  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in with pwp and pwp2');
-  check((await call(OLD, 'POST', '/v1/move/prepare-out', m.w, g.a))[0] === 200, 'prepare-out with pwp and pwp2');
+  const refused = (ans) => ans[0] === 400 && ans[1]?.error === 'bad_field' && /pwp is no longer accepted/.test(ans[1]?.message ?? '');
+  const onlyPwp = { o: m.w.o, s: m.w.s, gkp: m.w.gkp, pwp: m.w.pwp };
+  for (const [what, w] of [['pwp and pwp2', m.w], ['pwp only', onlyPwp]]) {
+    const pin = await call(NEW, 'POST', '/v1/move/prepare-in', w, null, now, freshIp());
+    check(refused(pin), `prepare-in refuses ${what} ` + j(pin));
+    const pout = await call(OLD, 'POST', '/v1/move/prepare-out', w, g.a);
+    check(refused(pout), `prepare-out refuses ${what} ` + j(pout));
+  }
+  const [pst0, pr0] = await call(OLD, 'POST', '/v1/pairing', { code_hash: sha256('HMOV' + hex(4)) }, g.a);
+  check(pst0 === 200, 'the refused order froze nothing (pairing still works) ' + j(pr0));
+  const ok = { o: m.w.o, s: m.w.s, gkp: m.w.gkp, pwp2: m.w.pwp2, pwp: null }; // pwp: null counts as absent
+  const [, pin] = await call(NEW, 'POST', '/v1/move/prepare-in', ok, null, now, freshIp());
+  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in of the same order without pwp');
+  check((await call(OLD, 'POST', '/v1/move/prepare-out', ok, g.a))[0] === 200, 'prepare-out of the same order without pwp');
   const [, cout] = await call(OLD, 'POST', '/v1/move/commit-out', { order: m.h, peer: pin.receipt }, g.a);
-  check(receiptOk(cout.receipt, OLD, m.h, 'committed-out'), 'commit-out (both proofs)');
+  check(receiptOk(cout.receipt, OLD, m.h, 'committed-out'), 'commit-out');
   const [, lk] = await signed(OLD, b, '/v1/move/lookup', { group: g.group });
-  check(lk.pwp === m.w.pwp && lk.pwp2 === m.w.pwp2 && typeof lk.pwp === 'string', 'lookup returns both proofs ' + j({ pwp: lk.pwp, pwp2: lk.pwp2 }));
-  check((await call(NEW, 'POST', '/v1/move/activate-in', { order: m.h, peer: cout.receipt }))[0] === 200, 'activate-in (both proofs)');
+  check(!('pwp' in lk) && lk.pwp2 === m.w.pwp2, 'lookup returns pwp2 and no pwp ' + j({ pwp: lk.pwp, pwp2: lk.pwp2 }));
+  check((await call(NEW, 'POST', '/v1/move/activate-in', { order: m.h, peer: cout.receipt }))[0] === 200, 'activate-in');
 }
 
-// ---- pwp only (what an older app sends) with dh_sig listed, then a revert: the old server's rows come back with dh_sig
+// ---- dh_sig listed, then a revert: the old server's rows come back with dh_sig
 {
   const g = await newGroup(OLD, new Dev());
   const b = new Dev();
   await pair(OLD, g, g.a, b);
   const [, before] = await call(OLD, 'GET', '/v1/devices', null, g.a);
-  const m = await makeOrder(g, g.a, { proofs: 'pwp' });
+  const m = await makeOrder(g, g.a);
   const [, pin] = await call(NEW, 'POST', '/v1/move/prepare-in', m.w, null, now, freshIp());
-  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in with pwp only');
-  check((await call(OLD, 'POST', '/v1/move/prepare-out', m.w, g.a))[0] === 200, 'prepare-out with pwp only');
+  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in (to be reverted)');
+  check((await call(OLD, 'POST', '/v1/move/prepare-out', m.w, g.a))[0] === 200, 'prepare-out (to be reverted)');
   const [, cout] = await call(OLD, 'POST', '/v1/move/commit-out', { order: m.h, peer: pin.receipt }, g.a);
   const [, lk] = await signed(OLD, b, '/v1/move/lookup', { group: g.group });
-  check(lk.pwp === m.w.pwp && lk.pwp2 === null, 'lookup: pwp stored, pwp2 null ' + j({ pwp: lk.pwp, pwp2: lk.pwp2 }));
+  check(!('pwp' in lk) && lk.pwp2 === m.w.pwp2, 'lookup: pwp2, no pwp ' + j({ pwp: lk.pwp, pwp2: lk.pwp2 }));
   const [, ab] = await call(NEW, 'POST', '/v1/move/abandon-in', { order: m.h, s: b.sig('mmcc v1 move-abandon\n' + m.h) });
   check(receiptOk(ab.receipt, NEW, m.h, 'abandoned-in'), 'new server abandons');
   const [rvs, rv] = await signed(OLD, b, '/v1/move/revert-out', { order: m.h, peer: ab.receipt });
@@ -269,19 +284,23 @@ const sigsOf = (list) => Object.fromEntries(list.devices.map((d) => [d.id, d.dh_
   check(j(sigsOf(after)) === j(sigsOf(before)) && Object.values(sigsOf(after)).every((s) => typeof s === 'string'), 'reverted rows keep their dh_sig ' + j(sigsOf(after)));
 }
 
-// ---- an older app moves a group whose devices have dh_sig: its order has no dh_sig field and only pwp
+// ---- an older app's order (no dh_sig fields, only pwp) is refused; an order without dh_sig fields but with pwp2 still
+// moves (the servers don't require dh_sig in orders)
 {
   const g = await newGroup(OLD, new Dev());
   const b = new Dev();
   await pair(OLD, g, g.a, b);
-  const m = await makeOrder(g, g.a, { proofs: 'pwp', edit: (o) => o.devices.forEach((d) => delete d.dh_sig) });
-  check(m.order.devices.every((d) => !('dh_sig' in d)), 'older app\'s order: no dh_sig field');
+  const old = await makeOrder(g, g.a, { proofs: 'pwp', edit: (o) => o.devices.forEach((d) => delete d.dh_sig) });
+  err(await call(NEW, 'POST', '/v1/move/prepare-in', old.w, null, now, freshIp()), 'bad_field', 'prepare-in refuses an older app\'s order (pwp)');
+  err(await call(OLD, 'POST', '/v1/move/prepare-out', old.w, g.a), 'bad_field', 'prepare-out refuses an older app\'s order (pwp)');
+  const m = await makeOrder(g, g.a, { edit: (o) => o.devices.forEach((d) => delete d.dh_sig) });
+  check(m.order.devices.every((d) => !('dh_sig' in d)), 'order without dh_sig fields');
   const [, pin] = await call(NEW, 'POST', '/v1/move/prepare-in', m.w, null, now, freshIp());
-  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in of an older app\'s order');
+  check(receiptOk(pin.receipt, NEW, m.h, 'prepared-in'), 'prepare-in of an order without dh_sig fields');
   const [ost] = await call(OLD, 'POST', '/v1/move/prepare-out', m.w, g.a);
   check(ost === 200, 'prepare-out: no dh_sig field, so nothing to compare');
   const [, cout] = await call(OLD, 'POST', '/v1/move/commit-out', { order: m.h, peer: pin.receipt }, g.a);
-  check((await call(NEW, 'POST', '/v1/move/activate-in', { order: m.h, peer: cout.receipt }))[0] === 200, 'activate-in (older app)');
+  check((await call(NEW, 'POST', '/v1/move/activate-in', { order: m.h, peer: cout.receipt }))[0] === 200, 'activate-in (no dh_sig fields)');
   check((await login(NEW, b))[0] === 200, 'b signs in on the new server');
   const [, nl] = await call(NEW, 'GET', '/v1/devices', null, b);
   check(nl.devices.every((d) => d.dh_sig === null), 'the new server has no dh_sig for them');

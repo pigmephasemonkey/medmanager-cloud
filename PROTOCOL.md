@@ -346,8 +346,8 @@ sends one `rekey` packet per remaining device (`to` = that device). Its `c` is s
 `HKDF(ECDH(sender dh, recipient dh), salt = packet id bytes, info = "mmcc v1 rekey")` instead of `K_pkt`.
 The rekey plaintext is the JSON `{"gk": b64url, "epoch": n}`, not gzipped. Header `epoch` = the new epoch.
 
-**Signed key-exchange keys (`dh_sig`)** (servers with `"dh_sig":true` in `GET /v1/server`, December 2026; older
-apps send none and keep working unchanged):
+**Signed key-exchange keys (`dh_sig`)** (servers with `"dh_sig":true` in `GET /v1/server`, December 2026; required
+by apps from the strict-mode release on, see the client rules below):
 
 - `dh_sig` = ECDSA P-256 SHA-256 signature (DER, base64url, §1) by the device's own signing key over the UTF-8 text
   `"mmcc v1 dh-key\n" + group + "\n" + device id + "\n" + dh_pub`, where `dh_pub` is the base64url SPKI string exactly
@@ -361,18 +361,20 @@ apps send none and keep working unchanged):
   malformed value is `400 bad_field`); the PUT writes nothing when the value is unchanged and answers
   `409 group_moving` during a move's freeze. Every row of `GET /v1/devices` carries `dh_sig` (null when missing,
   retired rows too), so the list's `rev` changes when one is added. A move order lists it (§11.2), and servers keep it
-  through `prepare-in`, `revert-out` and retired rows. A `404` from the PUT means an older server: stop asking that
-  address for the rest of the run.
+  through `prepare-in`, `revert-out` and retired rows. Servers still take rows without one (a device that joined
+  but hasn't sent it yet); refusing such devices is the clients' job.
 - Clients: make `dh_sig` at group creation, join and rotation; when the own row's `dh_sig` is null, send the PUT.
   A joining device learns the group id only from the join's answer, so it usually sends its `dh_sig` with the PUT
   right after approval (the `device` object of the join may carry one when the device already knows the group).
-  Check every listed device's `dh_sig` when present: one that doesn't verify makes that device untrusted ("its
-  key-exchange key isn't signed by it"). A missing one is accepted as before (the R1 key pin) until enforce mode.
-  Enforce mode is sticky and kept per group in the device's own identity/settings: it turns on the first time a
-  verified device list shows a valid `dh_sig` on every approved device, this device included. In enforce mode a device
-  without a valid `dh_sig` is untrusted (no rekey is sealed to it, its packets are refused). Also sticky per device: once
-  a device was seen with a valid `dh_sig`, a later list without one makes it untrusted.
+  Check every listed device's `dh_sig`: an approved device (other than this one) without a valid `dh_sig` is untrusted
+  ("its key-exchange key isn't signed by it"): no rekey is sealed to it, no full copy is sent to it, and its packets
+  are refused. The one grace: while a device that just joined has no `dh_sig` yet, its packets are held (not dropped)
+  for up to 24 hours, so they apply once its `dh_sig` is in; it gets no rekey or full copy before then. (An earlier
+  draft accepted a missing `dh_sig` until a per-group "enforce mode" turned on; that phase is dropped: strict always.)
 - Rekeys and full-copy rekeys are sealed only to devices whose `dh_pub` passed these checks.
+- A server whose `GET /v1/server` lacks `"dh_sig":true` or `"move_pwp2":true` (§11.1) is an older MedManager Cloud:
+  apps refuse it for sync, join, group creation and as a move target, with the message "This server runs an older
+  MedManager Cloud. Update it to the newest release to use it."
 
 ## 7. HTTP API (JSON over HTTPS)
 
@@ -496,7 +498,8 @@ its own address `public_url` (Workers `PUBLIC_URL`). `GET /v1/server` (no auth) 
 every `/v1/move/*` endpoint answers `501 move_unsupported`.
 `"device_kind":true` (always, on servers that have it) says the server takes `PUT /v1/devices/self/kind` (§7.3).
 `"dh_sig":true` says the server keeps and checks `dh_sig` (§6) and takes `PUT /v1/devices/self/dh-sig`;
-`"move_pwp2":true` says it takes move orders with `pwp2` (§11.2). Both always, on servers that have them.
+`"move_pwp2":true` says it takes move orders with `pwp2` and refuses `pwp` (§11.2). Both always, on servers that have
+them; apps refuse a server without both (§6).
 The answer may also carry `"release"`, the server software release (e.g. `"2026.1220.1"`, the repository's
 `VERSION` file, numbered by date like the app since 2026.1220.1; earlier `"1.0.0"`); it is informational, and clients
 don't need it.
@@ -509,33 +512,33 @@ approved, revoked and rotated device as `GET /v1/devices` lists them on the old 
 sign_pub, dh_pub, name, status, view_only, approved_by, approval, replaced_by, created).
 `expires` ≤ `created` + 15 minutes. `H` = lowercase hex SHA-256 of `o`.
 
-Wire form: `{"o","s","gkp","pwp"}`; `s` by `by` over `"mmcc v1 move-order\n" + o`;
-`gkp = b64url(HMAC-SHA256(HKDF(GK, info "mmcc v1 move-gk"), ASCII H))`,
-`pwp` the same with `PK` and info `"mmcc v1 move-pw"` (HKDF-SHA256, salt empty, 32 bytes). Servers
-store the proofs; devices check them. Test vector: GK = bytes 01..20, PK = bytes a0..bf,
-H = `6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b` →
-gkp `a7QDN6v8X4TzdtiurUnAaICYQXJhUH0qRMoSzRBIYtg`, pwp `yfPVG-cTSoZ3jI-7OYStzjCbDKDIR6vLoKy-JqZC4uA`.
-
-**Second move proof `pwp2`** (servers with `"move_pwp2":true`, December 2026). `pwp` lets whoever holds it test
-password guesses offline; `pwp2` mixes in the group key, which servers never have:
+Wire form: `{"o","s","gkp","pwp2"}`; `s` by `by` over `"mmcc v1 move-order\n" + o`;
+`gkp = b64url(HMAC-SHA256(HKDF(GK, info "mmcc v1 move-gk"), ASCII H))` (HKDF-SHA256, salt empty, 32 bytes) and
 `pwp2 = b64url(HMAC-SHA256(HKDF-SHA256(ikm = PK || GK, salt empty, info "mmcc v2 move-pw", 32), ASCII H))`, with `GK`
-the group key of the order's `epoch`. Test vector (`testvectors/held-v2.json`, `pwp2`): the GK, PK and H above →
-`QfPPjjkn0xz-wQaUXR4RG5W24wgNHm9aAvKxw5xvLkk`.
+the group key of the order's `epoch`. Servers store the proofs; devices check them, and neither proof lets a server
+test password guesses, since servers never have `GK`. Test vector: GK = bytes 01..20, PK = bytes a0..bf,
+H = `6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b` →
+gkp `a7QDN6v8X4TzdtiurUnAaICYQXJhUH0qRMoSzRBIYtg`, pwp2 `QfPPjjkn0xz-wQaUXR4RG5W24wgNHm9aAvKxw5xvLkk`
+(`testvectors/held-v2.json`, `pwp2`).
 
-- Wire form: `{"o","s","gkp","pwp"?,"pwp2"?}`. Servers with `"move_pwp2":true` take an order with `pwp2` and no `pwp`,
-  require at least one of the two (`400 bad_field`), store both and return both from `POST /v1/move/lookup` (null when
-  absent).
-- Making an order: always include `pwp2`. Include `pwp` too only when the old or the new server lacks `"move_pwp2"`,
-  or some approved device in the group lacks a valid `dh_sig` (§6; an older app that only knows `pwp`).
-- Checking an order: `pwp2` present → it must verify; `pwp` present → verify as before; in §6 enforce mode `pwp2` is
-  required.
+- Servers: `pwp2` is required (`400 bad_field`). An order that carries a non-null `pwp` is refused (`400 bad_field`,
+  "pwp is no longer accepted"); `"pwp": null` counts as absent. `POST /v1/move/lookup` returns `pwp2` and never `pwp`.
+- Making an order: always `pwp2`, never `pwp`.
+- Checking an order: `pwp2` is required and must verify. A device that lacks the group key of the order's `epoch`
+  can't check it, so it refuses the move (pair it again on the new server).
 
-**`dh_sig` in the order's `devices`** (newer apps): each entry may also carry `dh_sig` as `GET /v1/devices` lists it
-(null when missing). Older apps leave the field out. `prepare-in` checks every non-null `dh_sig` against that entry's
+**Removed: the first password proof `pwp`.** Until December 2026 orders carried
+`pwp = b64url(HMAC-SHA256(HKDF(PK, info "mmcc v1 move-pw"), ASCII H))` (vector above: `yfPVG-cTSoZ3jI-7OYStzjCbDKDIR6vLoKy-JqZC4uA`,
+`pwp_v1` in `held-v2.json`). It depended only on the password, so whoever held a server's database could test password
+guesses offline. Servers refuse it now, and migration `006_clear_pwp` cleared every stored value (the `moves.pwp`
+column stays, always `''`, for the previous release). Apps from before `pwp2` can't move a group any more.
+
+**`dh_sig` in the order's `devices`**: apps list it in each entry as `GET /v1/devices` lists it (null when
+missing); servers also take entries without the field. `prepare-in` checks every non-null `dh_sig` against that entry's
 `sign_pub`, `dh_pub`, id and the order's group (`400 bad_chain`); `prepare-out` compares an entry's `dh_sig` with the
 old server's row only when the entry has the field (`409 order_mismatch` if they differ); the new server keeps it on
-the device rows and retired rows it makes. A device whose `dh_sig` an older app's order left out sends it again on the
-new server (§6, the PUT).
+the device rows and retired rows it makes. An order without `dh_sig` fields is still taken; each device
+then sends its `dh_sig` again on the new server (§6, the PUT) before the others trust it.
 
 Receipt `{"r","s"}`: `r` = `{"v":1,"order":H,"group","server","phase","at",...}`, `s` by the server's
 move key over `"mmcc v1 move-receipt\n" + r`, checked against the key named in the order. Phases:
@@ -558,7 +561,7 @@ the device's own predecessor (`rotated`, `replaced_by` = this id, same view-only
 | `POST /v1/move/activate-in` | none | `{"order":H,"peer":<committed-out>}` → `activated-in`; no expiry check |
 | `POST /v1/move/abandon-in` | none | `{"order":H,"s"}`, `s` by a writer in the order over `"mmcc v1 move-abandon\n" + H` → `abandoned-in` |
 | `POST /v1/move/revert-out` | signed (§7.2), writer in the order | `{"order":H,"peer":<abandoned-in>}` → `reverted-out`; group back, every device needs a snapshot |
-| `POST /v1/move/lookup` | signed, device in the order (10 per IP per 10 min) | `{"group"}` → `{"o","s","gkp","pwp","pwp2","committed"}` (`pwp` or `pwp2` null when the order carried none; `pwp2` on servers with `"move_pwp2":true`) |
+| `POST /v1/move/lookup` | signed, device in the order (10 per IP per 10 min) | `{"group"}` → `{"o","s","gkp","pwp2","committed"}` (never `pwp`, §11.2; `pwp2` null for an order made before it) |
 | `POST /v1/devices/{id}/rotate-request` | token, writer | `{"created","s"}`, `s` over `"mmcc v1 rotate-request\n" + group + "\n" + id + "\n" + created` (≤ 7 days old) |
 | `POST /v1/devices/rotate` | token of the old key | `{"sign_pub","dh_pub","name","approval","proof","dh_sig"?}` → `{"ok","device"}`; `dh_sig` by the new key over the new id (§6) |
 

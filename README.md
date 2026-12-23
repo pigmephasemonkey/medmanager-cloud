@@ -190,6 +190,13 @@ migration must leave the database readable by the previous release: only new tab
 have a `DEFAULT`, and indexes. Dropping, renaming or changing a column waits until a release that no longer uses it
 has been out for one version, and that migration file then carries a line `-- compat: <why>`.
 `php tests/migrations.php` enforces this, and `tools/Publish-CloudRelease.ps1` runs it.
+(`006_clear_pwp.sql` is such a file: it clears the removed move proof `pwp`, and the column stays.)
+
+**Strict mode (December 2026).** Servers require the move proof `pwp2` and refuse orders that carry the old `pwp`
+(`400 bad_field`, "pwp is no longer accepted"); migration 006 cleared every stored `pwp`, and `move/lookup` no longer
+returns it. Apps from before `pwp2` can't move a group any more, and apps from the strict release on refuse a server
+whose `GET /v1/server` lacks `"dh_sig":true` and `"move_pwp2":true`. So update the servers first, then the apps
+(PROTOCOL.md §6, §11.2).
 
 ## Releases
 
@@ -262,9 +269,9 @@ users can still type its address. So keep at least one host entry, and keep the 
 - `tests/run.php`: PHP unit-level API tests against a real MariaDB database.
 - `servers/`: the list of known servers (see above), `tests/servers.mjs` checks it.
 - `tests/api/`: the shared HTTP test suite (`suite.mjs`) with a runner for each version, and
-  `smoke.mjs`, a read-only check of a deployed server. `held.mjs` and `move-held.mjs` test what newer apps send
-  (signed key-exchange keys `dh_sig`, the move proof `pwp2`; PROTOCOL.md §6, §11.2) with the vectors in
-  `testvectors/held-v2.json`; `suite.mjs` and `move.mjs` keep testing what older apps send.
+  `smoke.mjs`, a read-only check of a deployed server. `held.mjs` and `move-held.mjs` test signed key-exchange keys
+  (`dh_sig`) and the move proof `pwp2`, including the refusal of the removed `pwp` (PROTOCOL.md §6, §11.2), with the
+  vectors in `testvectors/held-v2.json`; `suite.mjs` and `move.mjs` test the rest of the API and of moves.
 - `VERSION`: the server release (`yyyy.Mdd.N`, see [Releases](#releases)). `GET /v1/server` reports it as `release`
   (PHP reads the file; the Worker bundles it as text through the `rules` entry in `workers/wrangler.jsonc`).
 - `src/Release.php`: signed releases (download, signature and SHA-256 checks, unpack, switch, roll back);
@@ -443,7 +450,8 @@ sh tests/api/run-move.sh                        # moves between two servers: PHP
 `run-move.sh` also needs a second test database, `mmcc_test2`, with the same user (ports: `MOVE_PHP1`, `MOVE_PHP2`,
 `MOVE_W1`, `MOVE_W2`). `run-workers.sh` also runs `tests/api/workers-r2.mjs` (envelopes kept in R2: a lost object, the
 daily sweep). `run-php.sh` and `run-workers.sh` also run `tests/api/held.mjs`, and `run-move.sh` also runs
-`tests/api/move-held.mjs` for every pair (newer apps' `dh_sig` and `pwp2`). `node tests/version.mjs` checks that `workers/VERSION` matches `VERSION`. The GitHub workflow Tests runs
+`tests/api/move-held.mjs` for every pair (`dh_sig` in orders, `pwp2`, `pwp` refused). `run-workers.sh` also checks
+migration 006 on D1 (same statement as the PHP file, clears a stored `pwp`, re-runnable). `node tests/version.mjs` checks that `workers/VERSION` matches `VERSION`. The GitHub workflow Tests runs
 all of these except `tests/release/installer.php`.
 
 `MMCC_TEST_PREFIX=mmcc_` runs `tests/run.php` and `run-php.sh` with a table prefix (config `table_prefix`).

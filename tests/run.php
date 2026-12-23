@@ -71,6 +71,25 @@ $colsOf = function (string $t) use ($db): array {
 check($halfDone === null && in_array('dh_sig', $colsOf('devices'), true) && in_array('dh_sig', $colsOf('retired_devices'), true)
     && in_array('pwp2', $colsOf('moves'), true), '005 completes on the next run: ' . $halfDone);
 check((int) $db->query("SELECT COUNT(*) FROM schema_migrations WHERE name = '005_dh_sig_pwp2.sql'")->fetchColumn() === 1, '005 recorded');
+// 006 clears the stored pwp (removed, PROTOCOL.md §11.2): a row the previous release wrote, then a second run
+$db->exec("INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, created, updated)
+    VALUES ('mig006', 'out', 'mig006', '{}', 'AA', 'AA', 'old-pwp-value', NULL, 'committed', 0, 0, 0)");
+$pwpOf = fn(): string => (string) $db->query("SELECT pwp FROM moves WHERE order_hash = 'mig006'")->fetchColumn();
+$reRun006 = function () use ($db): ?string {
+    $db->exec("DELETE FROM schema_migrations WHERE name = '006_clear_pwp.sql'");
+    try {
+        App::migrate($db, dirname(__DIR__) . '/migrations');
+    } catch (Throwable $e) {
+        return $e->getMessage();
+    }
+    return null;
+};
+$e1 = $reRun006();
+check($e1 === null && $pwpOf() === '', '006 clears a stored pwp: ' . $e1);
+$e2 = $reRun006();
+check($e2 === null && $pwpOf() === '' && (int) $db->query("SELECT COUNT(*) FROM schema_migrations WHERE name = '006_clear_pwp.sql'")->fetchColumn() === 1,
+    '006 runs again without harm: ' . $e2);
+$db->exec("DELETE FROM moves WHERE order_hash = 'mig006'");
 
 final class Dev
 {
@@ -533,7 +552,7 @@ check(!App::dhSigOk($dv['group'], $dv['id'], $dv['sign_pub'], $dv['dh_pub'], 'AA
 $pv = $hv['pwp2'];
 $pwKey = static fn(string $ikm, string $info): string => hash_hkdf('sha256', $ikm, 32, $info, '');
 check(App::b64u(hash_hmac('sha256', $pv['h'], $pwKey(hex2bin($pv['pk_hex']) . hex2bin($pv['gk_hex']), $pv['info']), true)) === $pv['pwp2'], 'vector: pwp2');
-check(App::b64u(hash_hmac('sha256', $pv['h'], $pwKey(hex2bin($pv['pk_hex']), 'mmcc v1 move-pw'), true)) === $pv['pwp_v1'], 'vector: pwp (v1)');
+check(App::b64u(hash_hmac('sha256', $pv['h'], $pwKey(hex2bin($pv['pk_hex']), 'mmcc v1 move-pw'), true)) === $pv['pwp_v1'], 'vector: pwp (v1, removed; kept as the history of §11.2)');
 // The vector's device (its private key as SEC1 DER), creating the vector's group with the vector's dh_sig.
 $vd = new Dev();
 $spkiBin = App::unb64u($dv['sign_pub']);

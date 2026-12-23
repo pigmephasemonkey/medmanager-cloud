@@ -1,5 +1,8 @@
 # Moving a sync group to another server (design for review)
 
+> December 2026: `pwp` below is removed. Orders carry `pwp2` (password key and group key) instead, servers refuse
+> `pwp` and never return it; see PROTOCOL.md §11.2. This document is kept as the original design.
+
 Status: built, 2026-12-14 (PHP and Workers servers; the wire reference is `PROTOCOL.md` §11). Where the build differs: the old server deletes the group row at commit and keeps the device ids of the order for the `410` answer; a replaced `importing` attempt gets an `abandoned-in` receipt; a rotated device's name is re-sealed for its new id.
 
 ## 1. What it does

@@ -17,4 +17,4 @@ Notes: `f` in a `set` may also hold the key columns; receivers ignore those (the
 - `held-v2.json` (not an apply case, so not in `index.json`): `dh_sig`, a device's signature over its own
   key-exchange key (PROTOCOL.md §6; fixed signing and key-exchange keys, the signed text and one signature, which
   must verify: ECDSA is randomized), and `pwp2`, the second move proof (§11.2; same GK, PK and H as the `pwp` vector,
-  which is repeated as `pwp_v1`). The servers' tests use it (`tests/run.php`, `tests/api/held.mjs`).
+  which is repeated as `pwp_v1`; `pwp` itself is removed, servers refuse it). The servers' tests use it (`tests/run.php`, `tests/api/held.mjs`).

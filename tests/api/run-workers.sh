@@ -32,6 +32,24 @@ MMCC_BASE_URL="http://127.0.0.1:$PORT" MMCC_CRON_KEY=cronsecret MMCC_STATE="$TMP
 IPROWS=$(npx wrangler d1 execute medmanager-cloud --local --persist-to "$TMP/state" --json \
   --command "SELECT COUNT(*) AS n FROM rate_limits WHERE k LIKE 'ip:%'" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s)[0].results[0].n)))')
 if [ "$IPROWS" = "0" ]; then echo "OK: no per-IP rows written to D1"; else echo "FAILED: $IPROWS per-IP rows in D1"; exit 1; fi
+# Migration 006 (pwp removed, PROTOCOL.md §11.2): applied by the server, its statement is the PHP one, and it clears a
+# stored pwp in D1 and runs again without harm.
+d1() { npx wrangler d1 execute medmanager-cloud --local --persist-to "$TMP/state" --json --command "$1" 2>/dev/null; }
+first() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s)[0].results[0];process.stdout.write(r?String(Object.values(r)[0]):"")})'; }
+STMT=$(node -e '
+const fs = require("fs");
+const ts = fs.readFileSync(process.argv[1], "utf8");
+const m = /name: .006_clear_pwp.,\s*statements: \[\s*`([^`]*)`/.exec(ts);
+const php = fs.readFileSync(process.argv[2], "utf8").replace(/^\s*--.*$/mg, "").trim().replace(/;$/, "");
+if (!m || m[1] !== php) { console.error("006 differs: " + (m && m[1]) + " / " + php); process.exit(1); }
+process.stdout.write(m[1]);' "$ROOT/workers/src/schema.ts" "$ROOT/migrations/006_clear_pwp.sql")
+[ "$(d1 "SELECT COUNT(*) AS n FROM schema_migrations WHERE name = '006_clear_pwp'" | first)" = "1" ] || { echo "FAILED: 006 not applied"; exit 1; }
+d1 "INSERT INTO moves (order_hash, role, group_id, order_text, order_sig, gkp, pwp, pwp2, state, expires, created, updated) VALUES ('mig006', 'out', 'mig006', '{}', 'AA', 'AA', 'old-pwp-value', NULL, 'committed', 0, 0, 0)" >/dev/null
+d1 "$STMT" >/dev/null; d1 "$STMT" >/dev/null
+if [ "$(d1 "SELECT COUNT(*) AS n FROM moves WHERE order_hash = 'mig006' AND pwp = ''" | first)" = "1" ] && [ "$(d1 "SELECT COUNT(*) AS n FROM moves WHERE pwp <> ''" | first)" = "0" ]; then
+  echo "OK: 006 clears a stored pwp and runs again without harm"
+else echo "FAILED: 006"; exit 1; fi
+d1 "DELETE FROM moves WHERE order_hash = 'mig006'" >/dev/null
 # The hourly Cron Trigger runs the same cleanup.
 curl -fsS "http://127.0.0.1:$PORT/__scheduled?cron=17+*+*+*+*" >/dev/null
 sleep 1

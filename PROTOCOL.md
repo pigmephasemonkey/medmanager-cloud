@@ -378,8 +378,8 @@ signing key whose SPKI is inside the payload. The payload includes `"ts"` (ms); 
 | `POST /v1/pairing/{id}/cancel` | token | Cancel |
 | `GET /v1/devices` | token | `{"devices":[{"id","sign_pub","dh_pub","name","status","view_only","approved_by","approval","replaced_by","needs_resync","resync_since","created","last_seen","kind","holds_all"}],"self","rev"}`; `rev`: see below. `kind` (string) and `holds_all` (bool) are what the device last reported, null before that and on retired rows (servers with `"device_kind":true`) |
 | `PUT /v1/devices/self` | token | `{"name"}` (name = b64url(nonce ‖ AES-GCM(`K_name`, UTF-8 name, AAD = device id ASCII))) |
-| `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only) |
-| `POST /v1/admin/purge` | cron key | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
+| `POST /v1/devices/{id}/revoke` | token | Revoke (not view-only devices only). Only an `approved` or `pending` device: a `rotated` or `revoked` row answers `409 not_revocable` (a rotated row stays, since it approved its successor's key) |
+| `POST /v1/admin/purge` | cron key (`X-Cron-Key` header) | Operator tool: `{"group_prefix","resync":"joined"\|"all"\|"none"}` deletes the group's packets and deliveries, keeps group and devices, stamps `needs_resync`/`resync_since` |
 | `POST /v1/packets` | token | Upload one envelope (max 5 MB; a `request` at most 64 KiB, and the only kind a view-only device may upload). Send it with `Content-Type: application/octet-stream`: the host's firewall answers 413 to an `application/json` body over 1 MB |
 | `GET /v1/packets?kinds=changes,snapshot,rekey,thumb,picture,request&limit=50` | token | Oldest first: `{"packets":[{"pid", "env"}],"more":bool,"resync":bool}` |
 | `GET /v1/packets?kinds=…&peek=1` | token | No envelopes: `{"packets":[],"more":bool,"resync":bool,"devices_rev"}`; `more` is true when any packet of those kinds waits for this device. See below |
@@ -409,13 +409,30 @@ Moving a group to another server and changing a device's key: §11.
   `devices_rev` differs from the cached rev (or nothing is cached); run the fetch phases only when `more` or
   `resync` is true.
 
-`pairing/join` without a matching code: 404. 5 failed joins per IP per 10 minutes → 429.
+`pairing/join` without a matching code: 404. 5 failed joins per IP per 10 minutes → 429. Every join counts before
+the code is looked up and a successful join gives its try back, so past the limit a right code is refused too (servers
+from December 2026).
+
+**Limits** (servers from December 2026; all answers older clients already handle as errors):
+
+- Per-address limits count an IPv6 address by its /64.
+- `POST /v1/auth/challenge`: 30 a minute per device and address, counted only for an approved device (an unknown id
+  answers 403 `not_approved` and is not counted).
+- `POST /v1/pairing`: 20 an hour per device → 429 `rate_limited`.
+- Server-wide: a server holds at most a configured number of groups (default 200) and of stored packet bytes (default
+  5 GB). Past either, `POST /v1/groups` and `POST /v1/move/prepare-in` (a new group) answer `507 server_full`; past the
+  bytes, `POST /v1/packets` too. A group's own quota (500 MB) is still `507 quota`.
+- A request body over 6 MB is refused before it is read: `413 too_large`.
+- `GET /v1/packets` may stop early with `"more": true` (PHP: at most 8 MB of envelopes, at least one; Workers: at
+  most 20 envelopes over 128 KiB); a client fetches again while `more` is true.
 
 ## 8. Server retention
 
 A packet is deleted once every recipient has acked it, or after 60 days. A device with no fetch for
 60 days is told `{"resync":true}` and must get a snapshot. Hourly cron removes expired challenges,
-tokens, pairings and packets.
+tokens, pairings and packets, pending devices whose pairing is no longer open, and packets no device waits for. A
+packet whose stored body is lost (Workers: its R2 object) is dropped, and the devices that waited for it are told
+`resync` as for an expired packet.
 
 ## 9. Recovery backup
 
@@ -497,6 +514,8 @@ Every move endpoint is keyed by `H`, so a repeat returns the stored receipt. Whi
 lasts, uploads, pairing, approve, revoke, epoch change, backup changes and rotation answer
 `409 group_moving`; fetch and ack keep working. Any request after `expires` ends the freeze.
 After the commit, `POST /v1/auth/challenge` for a device in the order answers `410 group_moved`.
+`POST /v1/move/prepare-in` for a group the new server doesn't hold yet answers `507 server_full` when that server is
+at its group or storage limit (§7.3, Limits).
 
 Other errors: `wrong_server`, `wrong_sender`, `wrong_group`, `bad_order`, `bad_chain`, `not_writer`,
 `bad_receipt`, `order_mismatch`, `move_expired`, `move_in_progress`, `move_committed`,

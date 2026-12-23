@@ -78,7 +78,9 @@ Wrangler projects, but nothing here needs it. The step-by-step wrangler commands
    run the server, e.g. `public_html` or a subdomain's folder.
 2. In cPanel, **Security > Manage API Tokens > Create**: a name (e.g. `mminstall`) and an expiry date. Copy the token.
 3. Open `https://<your site>/mminstall.cpanel.php`, enter your cPanel user name and the token. Nothing happens before
-   cPanel accepts the token, and it is used for that run only (never written to disk).
+   cPanel accepts the token, and it is used for that run only (never written to disk; between the installer's pages it
+   travels encrypted, with the key in a cookie). Installing into the folder the installer is in keeps the installer
+   reachable until it has finished and deleted itself.
 4. The installer checks PHP (8.1 or later; it can switch the site's version through MultiPHP) and the extensions
    (`pdo_mysql`, `openssl`, `json`, `zip` or `phar`, `curl` or `allow_url_fopen`), and says how to turn on missing ones
    (CloudLinux **Select PHP Version**, or ask the host). Choose **Install**. It:
@@ -109,11 +111,15 @@ job can't be added, it prints the line to add under **Advanced > Cron Jobs**.
 On activation the plugin makes a real folder `/mmcloud/` (renameable) in the site root with its own `index.php`, which
 runs the plugin's bundled server code, and `.htaccess` (`RewriteBase /mmcloud/`, `index.php` and `v1/` only, everything
 else 404, Authorization header passed on). Apache and LiteSpeed use the deepest folder's rewrite rules and don't
-inherit WordPress's, so WordPress never loads for `/mmcloud/v1/*`. Deactivating removes the folder; deleting the
-plugin keeps the tables and the config unless **delete data** is ticked.
+inherit WordPress's, so WordPress never loads for `/mmcloud/v1/*`. An existing folder of that name is taken only
+when it is empty (or already the plugin's). Deactivating removes the folder; deleting the plugin keeps the tables and
+the config unless **delete data** is ticked, and then drops only tables that are this server's (by name and by a
+column only its table of that name has). The address's scheme is kept once chosen (https when the site's home is
+https or the settings page was opened over https; once https, it stays https).
 
-- **Database:** WordPress's own database with tables named `<wp prefix>mmcc_*` (config `table_prefix`), or separate
-  credentials.
+- **Database:** WordPress's own database with tables named `<wp prefix>mmcc_*` (config `table_prefix`, at most 32
+  characters; a WordPress prefix that can't be used gives `mmcc<8 hex>_`, never a shared `mmcc_`; a config's prefix,
+  once set, stays), or separate credentials.
 - **Keys:** in a config file outside the web root when the folder above the site is writable; otherwise in
   `wp-content/uploads/medmanager-cloud-private/` behind a deny-all `.htaccess` (the file only returns an array, so a
   direct request prints nothing; on nginx deny that folder too). The settings page says which.
@@ -129,7 +135,8 @@ plugin keeps the tables and the config unless **delete data** is ticked.
   updates and admin page loads. Hosts such as Plesk otherwise give PHP-made folders 750, which the web server can't
   enter, so every request to `/mmcloud/` gets 403 Forbidden.
 - **Updates:** the plugin reads the same signed `latest.json`, offers the WordPress zip through WordPress's updater,
-  and checks the signature and the zip's SHA-256 again before WordPress installs it.
+  and checks the signature and the zip's SHA-256 again before WordPress installs it. After an update it calls
+  `GET <address>/v1/server`; when that fails, the settings page says so until a later check passes.
 - **nginx and managed WordPress hosting** ignore `.htaccess`, so WordPress answers `/mmcloud/v1/` and sync fails. The
   host needs a rule such as `location ~ ^/mmcloud/v1/ { rewrite ^ /mmcloud/index.php last; }` before the PHP
   location, or use a subdomain with route 2 or 4 instead.
@@ -146,9 +153,12 @@ As before: [Deploy the PHP version](#deploy-the-php-version) (Git Version Contro
 ## Updates
 
 - **cPanel installer installs** run `php ~/medmanager-cloud/update.php` from cron every 6 hours (`bin/update.php` of
-  the current release). It downloads `latest.json` and `latest.json.sig` from the release download URLs
-  (`https://github.com/pigmephasemonkey/medmanager-cloud/releases/latest/download/...`, not the GitHub API, whose
-  unauthenticated limit of 60 calls an hour is shared by every site on a shared host's IP), checks the RSA-SHA256
+  the current release). It picks the newest server release by its version from the repository's release feed
+  (`https://github.com/pigmephasemonkey/medmanager-cloud/releases.atom`, tags `v<version>` only, so the `server-list`
+  release and GitHub's "Latest" mark don't matter), and downloads its `latest.json` and `latest.json.sig` from the
+  release download URLs (`.../releases/download/v<version>/...`; when the feed can't be read,
+  `.../releases/latest/download/...` as before). It never calls the GitHub API, whose unauthenticated limit of 60 calls
+  an hour is shared by every site on a shared host's IP. It checks the RSA-SHA256
   signature against MedManager's release key built into the code, and refuses anything that doesn't verify. A newer
   version is installed only if the config allows it:
 
@@ -191,7 +201,9 @@ SHA-256) and `latest.json.sig` (base64 RSA-SHA256, PKCS#1 v1.5, over the exact b
 in `src/Release.php` and `mminstall.cpanel.php`. The private key stays on the build PC, so releases are made there,
 not in GitHub Actions:
 
-1. Set `VERSION` to the date release number, commit and push to `main`. Server releases are numbered like the
+1. Set `VERSION` to the date release number, copy it to `workers/VERSION` (the copy the Workers server bundles, so
+   that a copy of only `workers/`, as the Deploy to Cloudflare button makes, still builds; `node tests/version.mjs`
+   checks the two match), commit and push to `main`. Server releases are numbered like the
    MedManager app: `yyyy.Mdd.N`, the release day (the build PC's local day) and N counting from 1 within that day,
    with no leading zeros: `2026.1220.1`, then `2026.1220.2`; `2027.105.1` for 5 January 2027. These are ordinary
    `X.Y.Z` numbers for every version comparison, above the one earlier release, `1.0.0`. The script refuses any
@@ -205,14 +217,19 @@ not in GitHub Actions:
    pwsh tools/Publish-CloudRelease.ps1 -Version 2026.1220.1
    ```
 
-   It refuses a dirty tree, runs the PHP checks if `php` is on PATH, builds both zips reproducibly from `git HEAD`
+   It refuses a dirty tree, a `workers/VERSION` that differs from `VERSION`, a commit that isn't on `origin/main`, and
+   a commit whose `tests` job in the GitHub workflow Tests (`.github/workflows/tests.yml`, every suite below, on each
+   push to `main` and each pull request) hasn't passed (`-SkipCiCheck` skips that check when GitHub can't run it: run
+   the tests yourself then). It runs the PHP checks if `php` is on PATH, builds both zips reproducibly from `git HEAD`
    (contents: `tools/release-manifest.json`), writes and signs `latest.json`, verifies the signature against the key in
    `src/Release.php`, creates the tag `v<version>` and a draft release, uploads the assets, publishes it as the latest
    release, and checks that `releases/latest/download/latest.json` serves it. `-NoUpload` builds and verifies only
    (files in `dist/<version>/`).
 
-The **Latest** release must always be a server release: updaters fetch `releases/latest/download/latest.json`. The
-`server-list` release (see [Known servers](#known-servers)) must therefore never be marked Latest: create it as a
+Updaters and the installer from December 2026 pick the newest server release by its version (the release feed), so a
+`server-list` release marked **Latest** no longer stops them. Older installs, and the installer's own download link
+(`releases/latest/download/mminstall.cpanel.php`), still follow the Latest mark until they have updated, so keep the
+Latest release a server release: create the `server-list` release (see [Known servers](#known-servers)) as a
 pre-release or with "Set as the latest release" unticked.
 
 ## Known servers
@@ -274,8 +291,16 @@ MariaDB or MySQL (tested with PHP 8.3 and MariaDB 10.11). There is no build step
      // Optional, to let groups move to or from this server (PROTOCOL.md §11):
      'move_key' => '<P-256 private key, base64url PKCS#8 DER>',
      'public_url' => 'https://your-server.example',    // this server's own address, no trailing /
-     // Optional: put a prefix in front of every table name, to share a database (e.g. 'mmcc_'):
+     // Optional: put a prefix in front of every table name, to share a database (e.g. 'mmcc_'; at most 32 characters):
      // 'table_prefix' => 'mmcc_',
+     // Optional: server-wide limits (defaults 200 groups and 5 GB of stored packets). Past either, new groups (and
+     // moves in) are answered 507 server_full; past the total, uploads too.
+     // 'max_groups' => 200, 'max_total_bytes' => 5 * 1024 * 1024 * 1024,
+     // Optional: the addresses (or CIDR ranges) of a reverse proxy or CDN in front of the site. Requests from them are
+     // counted by CF-Connecting-IP / X-Forwarded-For; without this every client counts as the proxy's address.
+     // 'trusted_proxies' => ['173.245.48.0/20', '2400:cb00::/32'],
+     // Optional: also take the cron key as ?key= (a web cron service that can't send headers). It then lands in logs.
+     // 'cron_key_in_query' => true,
    ];
    ```
 
@@ -339,7 +364,11 @@ Needs Node.js 22.19 or later (what wrangler 4.173 asks for) and a Cloudflare acc
    Worker in the dashboard.
 
 The tables are created on the first request. The hourly cleanup runs from the Cron Trigger in
-`wrangler.jsonc`; no other cron job is needed.
+`wrangler.jsonc`; no other cron job is needed. Its 03:xx UTC run also deletes R2 objects that no packet names any
+more (left when an upload stopped half way).
+
+Optional vars, as for PHP: `MAX_GROUPS` (default 200) and `MAX_TOTAL_BYTES` (default 5 GB): past either, new groups
+(and moves in) are answered 507 `server_full`; past the total, uploads too.
 
 ### Cloudflare free plan
 
@@ -372,18 +401,25 @@ The API, answers, error codes, limits and retention are the same. Where they dif
   difference. (Packets stored before this limit was lowered stay where they are; both kinds are read
   the same way.)
 - **Downloads:** Workers puts at most 20 packets over 128 KiB (and at most 30 reads) in one
-  `GET /v1/packets` answer and sets `"more": true`; PHP returns up to `limit` packets of any size. A
-  client that keeps fetching while `more` is true gets the same packets in the same order from both.
+  `GET /v1/packets` answer and sets `"more": true`; PHP returns up to `limit` packets but at most 8 MB of them (at
+  least one). A client that keeps fetching while `more` is true gets the same packets in the same order from both.
+- **Inline storage on Workers:** packets up to 128 KiB stay in D1 while the group holds less than 64 MB and the
+  server less than 256 MB inline; past that they go to R2 too (D1's free database is 500 MB, and a full database stops
+  every write on the server).
 - **Per-IP request brake:** Workers counts every request in memory; PHP counts, in the database,
   only requests that need no token and requests whose token is refused (a request with a good token
   writes no row).
 - **Migrations:** Workers checks them once per isolate; PHP checks them once per new set of migration
-  files and writes a stamp file (`mmcc-migrated-<hash>` in PHP's temporary folder). Deleting the stamp
-  makes the next request check again; a request that finds a table missing deletes it by itself.
-- **Caller address** for rate limits: PHP uses `REMOTE_ADDR`, Workers uses Cloudflare's
-  `CF-Connecting-IP`.
-- **Occasional cleanup** (1 request in 200): PHP runs it before answering, Workers runs it after
-  the answer is sent.
+  files and writes a stamp file (`.mmcc-migrated-<hash>` next to the config file, or in PHP's temporary folder when
+  that folder isn't writable). Deleting the stamp makes the next request check again; a request that finds a table
+  missing deletes it by itself. Both skip a statement whose change is already there (a run that stopped half way).
+- **Caller address** for rate limits: PHP uses `REMOTE_ADDR` (or, from a `trusted_proxies` address,
+  `CF-Connecting-IP` / `X-Forwarded-For`), Workers uses Cloudflare's `CF-Connecting-IP`. Both count an IPv6 address
+  by its /64.
+- **Occasional cleanup:** PHP runs it after 1 answer in 200, once the answer has gone out (for installs without a cron
+  job); Workers leaves it to the Cron Trigger.
+- **Compression:** PHP gzips answers over 1 KB for clients that ask (`Accept-Encoding: gzip`); on Workers
+  Cloudflare does it.
 
 ## Test
 
@@ -402,7 +438,10 @@ sh tests/api/run-php.sh                         # PHP's built-in server + the mm
 sh tests/api/run-move.sh                        # moves between two servers: PHP→PHP, Workers→Workers and both mixes
 ```
 
-`run-move.sh` also needs a second test database, `mmcc_test2`, with the same user.
+`run-move.sh` also needs a second test database, `mmcc_test2`, with the same user (ports: `MOVE_PHP1`, `MOVE_PHP2`,
+`MOVE_W1`, `MOVE_W2`). `run-workers.sh` also runs `tests/api/workers-r2.mjs` (envelopes kept in R2: a lost object, the
+daily sweep). `node tests/version.mjs` checks that `workers/VERSION` matches `VERSION`. The GitHub workflow Tests runs
+all of these except `tests/release/installer.php`.
 
 `MMCC_TEST_PREFIX=mmcc_` runs `tests/run.php` and `run-php.sh` with a table prefix (config `table_prefix`).
 
